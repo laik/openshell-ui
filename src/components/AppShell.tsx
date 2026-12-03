@@ -35,6 +35,7 @@ import PlayCircleRoundedIcon from '@mui/icons-material/PlayCircleRounded';
 import GavelRoundedIcon from '@mui/icons-material/GavelRounded';
 import DnsRoundedIcon from '@mui/icons-material/DnsRounded';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
+import KeyRoundedIcon from '@mui/icons-material/KeyRounded';
 import PersonRoundedIcon from '@mui/icons-material/PersonRounded';
 import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -75,6 +76,7 @@ const NAV: Array<{ section: string; items: NavItem[] }> = [
     section: 'configure',
     items: [
       { to: '/profiles', label: 'Profiles', icon: <TuneRoundedIcon fontSize="small" />, hint: 'provider profiles and credentials' },
+      { to: '/secrets', label: 'Secrets', icon: <KeyRoundedIcon fontSize="small" />, hint: 'workspace secrets and Vault references' },
       { to: '/gateways', label: 'Gateways', icon: <DnsRoundedIcon fontSize="small" />, hint: 'register, verify and switch gateways' },
       { to: '/access', label: 'Identity', icon: <PersonRoundedIcon fontSize="small" />, hint: 'principal, roles and workspaces' },
     ],

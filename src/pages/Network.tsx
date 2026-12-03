@@ -9,7 +9,9 @@ import {
   Link,
   MenuItem,
   Stack,
+  Switch,
   TextField,
+  Typography,
 } from '@mui/material';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
@@ -47,8 +49,9 @@ export default function Network() {
   const [fwdSandbox, setFwdSandbox] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const services = useAsync(() => api.services(scope), {
-    deps: [scope.gateway, scope.workspace],
+  const [allWs, setAllWs] = useState(false);
+  const services = useAsync(() => api.services(scope, allWs), {
+    deps: [scope.gateway, scope.workspace, allWs],
     intervalMs: 8000,
   });
   const forwards = useAsync(() => api.forwards(scope), {
@@ -139,11 +142,19 @@ export default function Network() {
           <Panel>
             <SectionLabel
               right={
-                <HintTip title="re-read the services in this scope" command={cliFor.reads.serviceList(scope)}>
-                  <IconButton size="small" onClick={services.reload}>
-                    <RefreshRoundedIcon fontSize="small" />
-                  </IconButton>
-                </HintTip>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                  <HintTip title="list services across every workspace" command={cliFor.reads.serviceList(scope, undefined, true)}>
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                      <Switch size="small" checked={allWs} onChange={(_, v) => setAllWs(v)} />
+                      <Typography sx={{ fontSize: 11.5, color: 'text.secondary' }}>all workspaces</Typography>
+                    </Stack>
+                  </HintTip>
+                  <HintTip title="re-read the services in this scope" command={cliFor.reads.serviceList(scope, undefined, allWs)}>
+                    <IconButton size="small" onClick={services.reload}>
+                      <RefreshRoundedIcon fontSize="small" />
+                    </IconButton>
+                  </HintTip>
+                </Stack>
               }
             >
               exposed services

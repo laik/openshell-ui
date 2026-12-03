@@ -20,6 +20,7 @@ import Access from './pages/Access';
 import Gateways from './pages/Gateways';
 import Approvals from './pages/Approvals';
 import Profiles from './pages/Profiles';
+import Secrets from './pages/Secrets';
 import Run from './pages/Run';
 
 interface AuthState {
@@ -123,6 +124,7 @@ function ThemedApp() {
                 <Route path="/network" element={<Network />} />
                 <Route path="/templates" element={<Templates />} />
                 <Route path="/profiles" element={<Profiles />} />
+                <Route path="/secrets" element={<Secrets />} />
                 <Route path="/gateways" element={<Gateways />} />
                 <Route path="/access" element={<Access />} />
                 <Route path="/welcome" element={<WelcomeScreen />} />

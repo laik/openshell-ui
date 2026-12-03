@@ -16,15 +16,17 @@ Fonts (Inter + JetBrains Mono) are bundled locally, so the console renders ident
 | Area | What you get |
 | --- | --- |
 | **Welcome / chooser** | Landing page to pick OIDC sign-in or the local console; reachable from either console's header chip |
-| **Overview** | Gateway health/identity, fleet metrics per phase, recent sandboxes, failures that need attention, sandbox settings panel |
-| **Sandboxes** | Search + phase filters, create (image or template, cpu/memory/gpu, providers, env), start / stop / suspend / resume / delete with phase-aware actions |
-| **Sandbox detail** | Identity + conditions + provisioning timeline, observed **startup command**, `exec`, live PTY terminal (**startup** = attach the canonical main process, **shell** = the sandbox's own `$SHELL`; sessions survive page switches), parsed logs, **network policies** view, dynamic policy editing, filesystem view + revisions, services & forwards, raw JSON |
+| **Overview** | Gateway health/identity, fleet metrics per phase, recent sandboxes, failures that need attention, sandbox settings panel, **gateway-global settings** (get/set/delete) and **global policy lock** (view/set/unlock + revisions), gateway version-line compatibility warning |
+| **Workspaces** | Create/delete workspaces, member management (OIDC subject + `admin`/`user` role, add/remove) on the Identity page |
+| **Sandboxes** | Search + phase filters, **all-workspaces toggle**, create (image or template, cpu/memory/gpu, providers, env), start / stop / suspend / resume / delete with phase-aware actions |
+| **Sandbox detail** | Identity + conditions + provisioning timeline, observed **startup command**, `exec`, live PTY terminal (**startup** = attach the canonical main process, **shell** = the sandbox's own `$SHELL`; sessions survive page switches), parsed logs, **files** tab (browse `/sandbox`, binary-safe upload/download via the CLI), **network policies** view, dynamic policy editing, filesystem view + revisions, services & forwards, raw JSON |
 | **Run** | Start/resume a sandbox and run one command; exit code, duration, session history, startup-command shortcut, practical tips |
 | **Approvals** | The gateway's proposed network rules (`openshell rule`): pending/approved/rejected views, confidence + endpoints, approve, reject with reason, approve-all, clear, history, nav badge |
 | **Policy editing** | Incremental `policy update` (endpoint presets, option checkboxes, L7 allow rows, dry-run) and `policy set` (filesystem merge or full YAML); **removal** at three levels (whole rule, endpoint, single L7 matcher) with confirm + command preview; every dialog pins the exact `openshell` command it will run |
-| **Network** | Exposed services (publish a sandbox loopback port) and background port forwards |
-| **Templates** | List/register/delete workload templates |
+| **Network** | Exposed services (publish a sandbox loopback port, all-workspaces toggle) and background port forwards |
+| **Templates** | List/register/delete workload templates (all-workspaces toggle) |
 | **Profiles** | Provider profiles: describe, export JSON/YAML, lint, import (paste/file/URL) with *update-existing* fallback when the id is taken, delete; provider configs: create/update/delete with profile-declared credential keys, template insert and key validation, credentials kept in the gateway |
+| **Secrets** | Workspace secrets for provider refresh: create from a pasted value, a bridge-host env var, or a **read-only Vault reference** (`vault://<mount>/<path>[?kv=1|2]#<field>`, resolved live at mint time so external rotation propagates); endpoint allowlist (fixed at creation), description/labels, update (incl. switching to a Vault ref), delete with in-use protection. Values are never displayed. Requires a gateway with the workspace-secrets RPC (`enable_workspace_secrets`) and a CLI with `--vault-ref` (set `OPENSHELL_BIN` to a branch build) |
 | **Gateways** | Multi-gateway: per-gateway health checks, scope switching, browser login/logout, token update, removal, add-by-token (edge/OIDC) with verification + automatic rollback, OIDC password-grant token fetch |
 | **Identity** | Current principal, scoped gateway session, roles, workspaces |
 | **Auth** | Two full modes: **local** (loopback, CLI mTLS identity, no sign-in) and **OIDC** (Keycloak realms via password grant, or **Microsoft Entra ID** via device-code flow; role-gated mutations, HttpOnly sessions, guarded API + terminal socket) |
@@ -76,6 +78,26 @@ npm run build
 npm start               # add OPENSHELL_UI_AUTH=oidc to require sign-in
 open http://127.0.0.1:8787
 ```
+
+All three sign-in paths on one port — they are three credential paths inside **one** bridge
+process, not three servers. That process serves `dist/`, the API and every configured path
+on the same port, and the welcome page renders one tab per path (`GET /api/auth/config`).
+Starting `demo`, `demo:oidc` and `demo:entra` together does not work: they all bind `:8787`
+and the second one fails with `EADDRINUSE`.
+
+```bash
+export OPENSHELL_UI_AUTH=oidc
+export OPENSHELL_UI_OIDC_ISSUERS="Lab A=http://localhost:8080/realms/tenant-a,Lab B=http://localhost:8080/realms/tenant-b"
+export OPENSHELL_UI_ENTRA_TENANT=<tenant> OPENSHELL_UI_ENTRA_CLIENT_ID=<client>
+export OPENSHELL_UI_LOCAL_TOKEN="$(openssl rand -hex 32)"
+npm run build && npm start     # one process, one port :8787, three tabs on the welcome page
+```
+
+Dev equivalent: export the same variables, then `npm run demo:all`. Dev always keeps **two**
+ports — Vite on `:5273` proxies `/api` (and the PTY socket) to the bridge on `:8787`; open
+`:5273`. And `OPENSHELL_UI_AUTH=oidc` removes the loopback anonymous convenience, so
+`LOCAL_TOKEN` (or `TLS_CERT/KEY` + `TLS_CLIENT_CA`) is what makes the operator tab exist —
+without it the third path is simply not offered.
 
 Docker image (multi-arch, checksum-verified OpenShell CLI, non-root, healthcheck):
 
@@ -336,7 +358,7 @@ deployment.
 | Local dev, no sign-in | `npm run demo` | loopback-only convenience; disabled by any credential or non-loopback bind |
 | Lab OIDC demo | `npm run demo:oidc` | needs iam-lab; script injects lab issuers |
 | Entra dev | exports above + `npm run demo:entra` | add `OPENSHELL_UI_LOCAL_TOKEN` for the operator card |
-| All three paths | exports above + `OPENSHELL_UI_LOCAL_TOKEN=…` + `npm run demo:all` | OIDC (lab issuers) + Entra + operator token together |
+| All three paths | exports above + `OPENSHELL_UI_LOCAL_TOKEN=…` + `npm run demo:all` | OIDC (lab issuers) + Entra + operator token in one process; `LOCAL_TOKEN` is mandatory because `AUTH=oidc` disables the anonymous path |
 | Production, one process | `npm run build && OPENSHELL_UI_AUTH=oidc npm start` | bridge serves `dist/` + API on :8787 |
 | Docker | `docker build -t openshell-console .` then `docker run -p 8787:8787 -e …` | binds 0.0.0.0 → a credential path is mandatory |
 | Kubernetes | see [docs/DEPLOY-K8S.md](docs/DEPLOY-K8S.md) | ConfigMap issuers, Secrets, cert-manager, NetworkPolicy |
@@ -445,7 +467,28 @@ GET    /api/providers                       list provider configs
 POST   /api/providers †                     create
 PATCH  /api/providers/:name †               update credentials/config
 DELETE /api/providers/:name †
+GET    /api/secrets                         workspace secrets (metadata only, never values)
+GET    /api/secrets/:name                   secret metadata
+POST   /api/secrets †                       { name, source: value|env|vault, value?|valueEnv?|vaultRef?,
+                                              allowedEndpoints?, description?, labels? }
+POST   /api/secrets/:name/update †          same sources optional; allowlist immutable
+DELETE /api/secrets/:name †                 fails while a provider refresh references it
 GET    /api/workspaces                      workspaces
+POST   /api/workspaces †                    { name, labels? } create
+DELETE /api/workspaces/:name †              delete
+GET    /api/workspaces/:name/members        members ({subject, role})
+POST   /api/workspaces/:name/members †      { subject, role: user|admin }
+DELETE /api/workspaces/:name/members/:subject †
+GET    /api/global/settings                 gateway-global settings (JSON)
+POST   /api/global/settings †               { key, value }
+DELETE /api/global/settings/:key †
+GET    /api/global/policy                   effective global policy (?rev; null when none)
+GET    /api/global/policy/history           global policy revisions
+POST   /api/global/policy †                 { yaml } set the global policy lock
+DELETE /api/global/policy †                 remove the lock
+GET    /api/sandboxes/:name/files           ?path (default /sandbox) directory listing
+POST   /api/sandboxes/:name/files/upload    ?path&filename — raw file bytes (≤100 MiB)
+GET    /api/sandboxes/:name/files/download  ?path — binary stream (CLI restricts to /sandbox)
 GET    /api/gateways[?probe=1]              registered gateways, optionally health-checked
 GET    /api/gateways/:name                  local metadata + token kind
 GET    /api/gateways/:name/health           openshell status
@@ -468,7 +511,7 @@ npm run dev          # local mode: bridge :8787 + Vite :5273
 npm run dev:oidc     # OIDC mode on the same ports
 npm run typecheck    # tsc --noEmit (strict)
 npm run build        # tsc -b && vite build → dist/
-npm run test:sweep   # 55-check functional regression vs a LIVE bridge + gateway
+npm run test:sweep   # 84-check functional regression vs a LIVE bridge + gateway
 ```
 
 `scripts/sweep.mjs` creates and deletes a disposable `ui-sweep` sandbox; configure with
@@ -584,7 +627,7 @@ npm run demo:entra                          # :5273 OIDC 模式，欢迎页出�
 # 输入受限场景可改用 use a device code instead；应用角色 admin/user 决定权限
 ```
 
-完整演示步骤见 [docs/DEMO.md](docs/DEMO.md)；回归检查 `npm run test:sweep`（55 项，需真实网关）。
+完整演示步骤见 [docs/DEMO.md](docs/DEMO.md)；回归检查 `npm run test:sweep`（84 项，需真实网关）。
 
 ### 企业对接与启动
 
@@ -620,6 +663,23 @@ npm run build && npm start
 
 **Operator 凭据（bot/CI/k8s）**：`OPENSHELL_UI_LOCAL_TOKEN[_FILE]`（Secret 挂载，常数时间
 比较 + 限流）和/或 mTLS（`TLS_CERT/KEY` + `TLS_CLIENT_CA`），均为 admin 角色。
+
+**三条登录路径共用一个端口**：它们是**同一个**桥接进程里的三条凭据路径，不是三个服务。
+一个进程同时提供 `dist/`、API 与所有已配置路径，欢迎页按配置渲染对应 tab。同时起
+`demo` + `demo:oidc` + `demo:entra` 会报错：它们都绑 `:8787`，第二个 `EADDRINUSE`。
+
+```bash
+export OPENSHELL_UI_AUTH=oidc
+export OPENSHELL_UI_OIDC_ISSUERS="Lab A=http://localhost:8080/realms/tenant-a,Lab B=http://localhost:8080/realms/tenant-b"
+export OPENSHELL_UI_ENTRA_TENANT=<租户> OPENSHELL_UI_ENTRA_CLIENT_ID=<客户端>
+export OPENSHELL_UI_LOCAL_TOKEN="$(openssl rand -hex 32)"
+npm run build && npm start     # 单进程、单端口 :8787，欢迎页三个 tab
+```
+
+dev 等价做法：先 export 上面这些再 `npm run demo:all`，但 dev 永远是**两个端口**（Vite
+`:5273` 把 `/api` 和终端 WebSocket 代理到桥接 `:8787`），浏览器打开 `:5273`。
+注意 `AUTH=oidc` 会关掉回环免登录便利，因此第三个 tab 必须有 `LOCAL_TOKEN`（或 mTLS），
+不设就不出现。
 
 **启动矩阵**：`npm run demo`（本地免登录，仅回环）· `npm run demo:oidc`（lab）·
 `npm run demo:entra` · `npm run build && npm start`（单进程生产）·

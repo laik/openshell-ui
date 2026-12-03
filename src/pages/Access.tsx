@@ -1,19 +1,44 @@
 import { useState } from 'react';
-import { Box, Button, Chip, Divider, Grid, IconButton, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
+import {
+  Box,
+  Button,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  Grid,
+  IconButton,
+  MenuItem,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Typography,
+} from '@mui/material';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import PersonRoundedIcon from '@mui/icons-material/PersonRounded';
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded';
 import DnsRoundedIcon from '@mui/icons-material/DnsRounded';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
+import AddRoundedIcon from '@mui/icons-material/AddRounded';
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import { useNavigate } from 'react-router-dom';
 
-import { api } from '../api/client';
+import { api, type Scope } from '../api/client';
 import { useAsync } from '../hooks';
 import { useShell } from '../Shell';
 import { cliFor } from '../lib/cli';
 import { MONO } from '../theme';
 import {
+  ConfirmDialog,
   ErrorNote,
   HintTip,
   LoadingBlock,
@@ -25,7 +50,11 @@ import {
 } from '../components/ui';
 
 export default function Access() {
-  const { scope, gateway, workspace } = useShell();
+  const { scope, gateway, workspace, toast } = useShell();
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+  const [membersFor, setMembersFor] = useState<string | null>(null);
+  const [deleteWorkspace, setDeleteWorkspace] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const navigate = useNavigate();
   const ctx = useAsync(() => api.context(scope), { intervalMs: 30000, deps: [scope.gateway, scope.workspace] });
   const workspaces = useAsync(() => api.workspaces(scope), { deps: [scope.gateway, scope.workspace] });
@@ -119,6 +148,11 @@ export default function Access() {
                 ) : null}
               </Stack>
               {status?.error ? <ErrorNote message={status.error} onRetry={ctx.reload} /> : null}
+              {ctx.data?.compat && !ctx.data.compat.supported ? (
+                <ErrorNote
+                  message={`gateway ${ctx.data.compat.gateway_line}.x is outside the supported ${ctx.data.compat.console_line}.x line — some operations may fail`}
+                />
+              ) : null}
               <Box
                 sx={{
                   p: 1.5,
@@ -155,9 +189,16 @@ export default function Access() {
           <Panel>
             <SectionLabel
               right={
-                <IconButton size="small" onClick={workspaces.reload}>
-                  <RefreshRoundedIcon fontSize="small" />
-                </IconButton>
+                <Stack direction="row" spacing={0.5}>
+                  <HintTip title="create a workspace" command={cliFor.workspaces.create('<name>', scope)}>
+                    <Button size="small" startIcon={<AddRoundedIcon />} onClick={() => setCreatingWorkspace(true)}>
+                      new workspace
+                    </Button>
+                  </HintTip>
+                  <IconButton size="small" onClick={workspaces.reload}>
+                    <RefreshRoundedIcon fontSize="small" />
+                  </IconButton>
+                </Stack>
               }
             >
               workspaces
@@ -186,6 +227,16 @@ export default function Access() {
                         <Mono dim sx={{ fontSize: 10.5 }}>
                           {w.id.slice(0, 8)}
                         </Mono>
+                        <HintTip title="list workspace members" command={cliFor.workspaces.members(w.name, scope)}>
+                          <Button size="small" onClick={() => setMembersFor(w.name)}>
+                            members
+                          </Button>
+                        </HintTip>
+                        <HintTip title="delete this workspace" command={cliFor.workspaces.remove(w.name, scope)}>
+                          <IconButton size="small" color="error" onClick={() => setDeleteWorkspace(w.name)}>
+                            <DeleteOutlineRoundedIcon fontSize="small" />
+                          </IconButton>
+                        </HintTip>
                       </Stack>
                     </Box>
                   </Grid>
@@ -194,11 +245,254 @@ export default function Access() {
             </Grid>
             <Typography sx={{ mt: 1.5, fontSize: 12, color: 'text.secondary', lineHeight: 1.6 }}>
               Switch scope from the header — every page re-reads against the selected gateway and workspace.
+              Member roles (<Mono>admin</Mono> / <Mono>user</Mono>) are enforced by the gateway per workspace.
             </Typography>
           </Panel>
         </Grid>
       </Grid>
+
+      <CreateWorkspaceDialog
+        open={creatingWorkspace}
+        scope={scope}
+        onClose={() => setCreatingWorkspace(false)}
+        onCreated={() => {
+          workspaces.reload();
+          ctx.reload();
+        }}
+      />
+      {membersFor ? (
+        <MembersDialog workspace={membersFor} scope={scope} onClose={() => setMembersFor(null)} />
+      ) : null}
+      <ConfirmDialog
+        open={Boolean(deleteWorkspace)}
+        title={`delete workspace ${deleteWorkspace ?? ''}`}
+        body={
+          <Typography sx={{ fontSize: 13 }}>
+            The workspace and its membership are removed. Sandboxes inside it must be deleted first.
+          </Typography>
+        }
+        confirmLabel={deleting ? 'deleting…' : 'delete workspace'}
+        danger
+        command={deleteWorkspace ? cliFor.workspaces.remove(deleteWorkspace, scope) : undefined}
+        onCancel={() => setDeleteWorkspace(null)}
+        onConfirm={async () => {
+          if (!deleteWorkspace) return;
+          setDeleting(true);
+          try {
+            await api.deleteWorkspace(deleteWorkspace, scope);
+            toast(`workspace deleted · ${deleteWorkspace}`);
+            setDeleteWorkspace(null);
+            workspaces.reload();
+            ctx.reload();
+          } catch (err) {
+            toast('delete failed', { kind: 'err', detail: (err as Error).message });
+          }
+          setDeleting(false);
+        }}
+      />
     </Stack>
+  );
+}
+
+function CreateWorkspaceDialog({
+  open,
+  scope,
+  onClose,
+  onCreated,
+}: {
+  open: boolean;
+  scope: Scope;
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const valid = /^[a-z0-9]([-a-z0-9]{0,17}[a-z0-9])?$/.test(name);
+
+  const create = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.createWorkspace(name, scope);
+      onCreated();
+      setName('');
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
+      <DialogTitle sx={{ fontSize: 16 }}>new workspace</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2} sx={{ pt: 0.5 }}>
+          <TextField
+            label="name"
+            size="small"
+            value={name}
+            onChange={(e) => setName(e.target.value.trim())}
+            helperText="DNS-1123 label: lowercase letters, digits, hyphens — max 19 chars"
+            error={Boolean(name) && !valid}
+            fullWidth
+          />
+          {error ? <ErrorNote message={error} /> : null}
+          <HintTip title="command the bridge will run" command={cliFor.workspaces.create(name || '<name>', scope)}>
+            <Mono dim sx={{ fontSize: 11 }}>
+              {cliFor.workspaces.create(name || '<name>', scope)}
+            </Mono>
+          </HintTip>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>cancel</Button>
+        <Button variant="contained" disabled={!valid || busy} onClick={create}>
+          {busy ? 'creating…' : 'create'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function MembersDialog({ workspace, scope, onClose }: { workspace: string; scope: Scope; onClose: () => void }) {
+  const members = useAsync(() => api.workspaceMembers(workspace, scope), {
+    deps: [workspace, scope.gateway],
+  });
+  const [subject, setSubject] = useState('');
+  const [role, setRole] = useState<'user' | 'admin'>('user');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [removeSubject, setRemoveSubject] = useState<string | null>(null);
+
+  const add = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.addWorkspaceMember(workspace, subject.trim(), role, scope);
+      setSubject('');
+      members.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ fontSize: 16 }}>
+        members · <Mono>{workspace}</Mono>
+      </DialogTitle>
+      <DialogContent>
+        <Stack spacing={2}>
+          {members.loading ? <LoadingBlock rows={2} /> : null}
+          {members.error ? <ErrorNote message={members.error} onRetry={members.reload} /> : null}
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>subject (OIDC)</TableCell>
+                <TableCell>role</TableCell>
+                <TableCell align="right" />
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {(members.data?.members ?? []).map((m) => (
+                <TableRow key={m.subject} hover>
+                  <TableCell>
+                    <Mono sx={{ fontSize: 12 }}>{m.subject}</Mono>
+                  </TableCell>
+                  <TableCell>
+                    <Chip
+                      label={m.role}
+                      size="small"
+                      color={m.role === 'admin' ? 'primary' : 'default'}
+                      variant="outlined"
+                      sx={{ fontFamily: MONO }}
+                    />
+                  </TableCell>
+                  <TableCell align="right">
+                    <HintTip
+                      title="remove this member"
+                      command={cliFor.workspaces.removeMember(workspace, m.subject, scope)}
+                    >
+                      <IconButton size="small" color="error" onClick={() => setRemoveSubject(m.subject)}>
+                        <DeleteOutlineRoundedIcon fontSize="small" />
+                      </IconButton>
+                    </HintTip>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {(members.data?.members ?? []).length === 0 && !members.loading ? (
+                <TableRow>
+                  <TableCell colSpan={3}>
+                    <Mono dim sx={{ fontSize: 12 }}>
+                      no members — the gateway admin role still reaches this workspace
+                    </Mono>
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </TableBody>
+          </Table>
+
+          <Divider />
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
+            <TextField
+              label="OIDC subject"
+              size="small"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              sx={{ flex: 1 }}
+              helperText="the principal's `sub` claim (whoami shows yours)"
+            />
+            <TextField
+              select
+              label="role"
+              size="small"
+              value={role}
+              onChange={(e) => setRole(e.target.value as 'user' | 'admin')}
+              sx={{ width: 110 }}
+            >
+              <MenuItem value="user">user</MenuItem>
+              <MenuItem value="admin">admin</MenuItem>
+            </TextField>
+            <HintTip
+              title="command the bridge will run"
+              command={cliFor.workspaces.addMember(workspace, subject || '<subject>', role, scope)}
+            >
+              <Button variant="contained" disabled={!subject.trim() || busy} onClick={add} sx={{ mt: 0.25 }}>
+                {busy ? 'adding…' : 'add'}
+              </Button>
+            </HintTip>
+          </Stack>
+          {error ? <ErrorNote message={error} /> : null}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>close</Button>
+      </DialogActions>
+
+      <ConfirmDialog
+        open={Boolean(removeSubject)}
+        title={`remove member ${removeSubject ?? ''}`}
+        body={<Typography sx={{ fontSize: 13 }}>They lose access to this workspace immediately.</Typography>}
+        confirmLabel="remove member"
+        danger
+        command={removeSubject ? cliFor.workspaces.removeMember(workspace, removeSubject, scope) : undefined}
+        onCancel={() => setRemoveSubject(null)}
+        onConfirm={async () => {
+          if (!removeSubject) return;
+          try {
+            await api.removeWorkspaceMember(workspace, removeSubject, scope);
+            setRemoveSubject(null);
+            members.reload();
+          } catch (err) {
+            setError((err as Error).message);
+            setRemoveSubject(null);
+          }
+        }}
+      />
+    </Dialog>
   );
 }
 

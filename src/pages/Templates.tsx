@@ -9,6 +9,7 @@ import {
   Grid,
   IconButton,
   Stack,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -46,7 +47,8 @@ export default function Templates() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
-  const state = useAsync(() => api.templates(scope), { deps: [scope.gateway, scope.workspace] });
+  const [allWs, setAllWs] = useState(false);
+  const state = useAsync(() => api.templates(scope, allWs), { deps: [scope.gateway, scope.workspace, allWs] });
 
   return (
     <Stack spacing={2.5}>
@@ -55,7 +57,13 @@ export default function Templates() {
         description="Reusable workload specs — image, resources, env — applied with sandbox create --template."
         actions={
           <>
-            <HintTip title="re-read the template list" command={cliFor.reads.templateList(scope)}>
+            <HintTip title="list templates across every workspace" command={cliFor.reads.templateList(scope, true)}>
+              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                <Switch size="small" checked={allWs} onChange={(_, v) => setAllWs(v)} />
+                <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>all workspaces</Typography>
+              </Stack>
+            </HintTip>
+            <HintTip title="re-read the template list" command={cliFor.reads.templateList(scope, allWs)}>
               <IconButton onClick={state.reload} sx={{ border: '1px solid', borderColor: 'divider' }}>
                 <RefreshRoundedIcon />
               </IconButton>

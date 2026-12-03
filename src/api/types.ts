@@ -193,6 +193,40 @@ export interface Workspace {
   created_at: string;
 }
 
+export interface WorkspaceMember {
+  subject: string;
+  role: string;
+}
+
+export interface WorkspaceSecret {
+  name: string;
+  id: string;
+  description: string;
+  labels: Record<string, string>;
+  refresh_use?: { allowed_endpoints?: string[] };
+  resource_version: number;
+  status: string;
+  value_updated_at: string;
+  workspace: string;
+}
+
+export interface GlobalSettings {
+  scope: string;
+  settings: Record<string, string>;
+  settings_revision: number;
+}
+
+export interface FileEntry {
+  name: string;
+  dir: boolean;
+}
+
+export interface GatewayCompat {
+  console_line: string;
+  gateway_line: string;
+  supported: boolean;
+}
+
 export interface Context {
   status: GatewayStatus;
   whoami: Principal | null;
@@ -200,6 +234,7 @@ export interface Context {
   workspaces: { workspaces: Workspace[] } | null;
   cli_version: string;
   binary: string;
+  compat: GatewayCompat;
 }
 
 export interface ServiceEndpoint {

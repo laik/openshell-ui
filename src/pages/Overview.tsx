@@ -1,18 +1,28 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Box,
   Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
   Grid,
+  IconButton,
   LinearProgress,
   Stack,
+  TextField,
   Typography,
 } from '@mui/material';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import TerminalRoundedIcon from '@mui/icons-material/TerminalRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
+import EditRoundedIcon from '@mui/icons-material/EditRounded';
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import { useNavigate } from 'react-router-dom';
+import { stringify as yamlStringify } from 'yaml';
 
 import { api } from '../api/client';
 import { useAsync, useNow } from '../hooks';
@@ -24,8 +34,10 @@ import { fullTime, relativeTime } from '../lib/format';
 import {
   Busy,
   CodeBlock,
+  ConfirmDialog,
   EmptyState,
   ErrorNote,
+  HintTip,
   LoadingBlock,
   Mono,
   Panel,
@@ -34,6 +46,7 @@ import {
   SpectrumBar,
 } from '../components/ui';
 import type { Context, Sandbox } from '../api/types';
+import type { Scope } from '../api/client';
 
 function Metric({
   label,
@@ -80,7 +93,7 @@ function Metric({
 
 export default function Overview() {
   const navigate = useNavigate();
-  const { scope } = useShell();
+  const { scope, toast } = useShell();
   const now = useNow(5000);
 
   const ctx = useAsync<Context>(() => api.context(scope), {
@@ -179,6 +192,17 @@ export default function Overview() {
           </Stack>
         </Stack>
       </Grid>
+
+      {ctx.data?.compat && !ctx.data.compat.supported ? (
+        <Grid size={{ xs: 12 }}>
+          <Panel sx={{ borderColor: 'warning.main', bgcolor: 'rgba(242,165,60,0.06)' }}>
+            <Typography sx={{ fontSize: 12.5, fontFamily: MONO, color: 'warning.main' }}>
+              gateway {ctx.data.compat.gateway_line}.x is outside the supported {ctx.data.compat.console_line}.x
+              release line — the API may differ and some operations can fail
+            </Typography>
+          </Panel>
+        </Grid>
+      ) : null}
 
       <Grid size={{ xs: 12, md: 7 }}>
         <Panel sx={{ height: '100%' }}>
@@ -360,6 +384,9 @@ export default function Overview() {
             </Stack>
           </Panel>
 
+          <GlobalSettingsPanel scope={scope} toast={toast} />
+          <GlobalPolicyPanel scope={scope} toast={toast} />
+
           <Panel>
             <SectionLabel>needs attention</SectionLabel>
             {attention.length === 0 ? (
@@ -421,5 +448,250 @@ function Row({ label, value }: { label: string; value: string }) {
       </Typography>
       <Mono sx={{ fontSize: 12.5, wordBreak: 'break-all' }}>{value}</Mono>
     </Stack>
+  );
+}
+
+type ToastFn = (t: string, o?: { kind?: 'ok' | 'err' | 'info'; detail?: string }) => void;
+
+/** Gateway-global settings: `settings get/set/delete --global`. */
+function GlobalSettingsPanel({ scope, toast }: { scope: Scope; toast: ToastFn }) {
+  const settings = useAsync(() => api.globalSettings(scope), { deps: [scope.gateway] });
+  const [edit, setEdit] = useState<{ key: string; value: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [deleteKey, setDeleteKey] = useState<string | null>(null);
+  const entries = Object.entries(settings.data?.settings ?? {});
+
+  const save = async () => {
+    if (!edit) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.setGlobalSetting(edit.key.trim(), edit.value.trim(), scope);
+      toast(`global setting · ${edit.key.trim()}`);
+      setEdit(null);
+      settings.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Panel>
+      <SectionLabel
+        right={
+          <Stack direction="row" spacing={0.5}>
+            <HintTip title="set a gateway-global setting" command={cliFor.global.settingsSet('<key>', '<value>', scope)}>
+              <Button size="small" color="inherit" onClick={() => setEdit({ key: '', value: '' })}>
+                set
+              </Button>
+            </HintTip>
+            <IconButton size="small" onClick={settings.reload}>
+              <RefreshRoundedIcon fontSize="small" />
+            </IconButton>
+          </Stack>
+        }
+      >
+        gateway settings · global
+      </SectionLabel>
+      {settings.loading ? <LoadingBlock rows={2} /> : null}
+      {settings.error ? <ErrorNote message={settings.error} onRetry={settings.reload} /> : null}
+      <Stack spacing={0.5}>
+        {entries.map(([key, value]) => (
+          <Stack key={key} direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <Mono sx={{ fontSize: 11.5, flex: 1, minWidth: 0, wordBreak: 'break-all' }}>{key}</Mono>
+            <Mono dim={value === '<unset>'} sx={{ fontSize: 11.5 }}>
+              {value}
+            </Mono>
+            <HintTip title="edit this setting" command={cliFor.global.settingsSet(key, '<value>', scope)}>
+              <IconButton size="small" onClick={() => setEdit({ key, value: value === '<unset>' ? '' : value })}>
+                <EditRoundedIcon sx={{ fontSize: 15 }} />
+              </IconButton>
+            </HintTip>
+            <HintTip title="delete this setting" command={cliFor.global.settingsDelete(key, scope)}>
+              <IconButton size="small" color="error" onClick={() => setDeleteKey(key)}>
+                <DeleteOutlineRoundedIcon sx={{ fontSize: 15 }} />
+              </IconButton>
+            </HintTip>
+          </Stack>
+        ))}
+      </Stack>
+
+      <Dialog open={Boolean(edit)} onClose={() => setEdit(null)} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ fontSize: 16 }}>global setting</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 0.5 }}>
+            <TextField
+              label="key"
+              size="small"
+              value={edit?.key ?? ''}
+              onChange={(e) => setEdit((s) => (s ? { ...s, key: e.target.value } : s))}
+              helperText="lowercase letters, digits, underscores"
+              fullWidth
+            />
+            <TextField
+              label="value"
+              size="small"
+              value={edit?.value ?? ''}
+              onChange={(e) => setEdit((s) => (s ? { ...s, value: e.target.value } : s))}
+              fullWidth
+            />
+            {error ? <ErrorNote message={error} /> : null}
+            <Mono dim sx={{ fontSize: 11 }}>
+              {cliFor.global.settingsSet(edit?.key || '<key>', edit?.value || '<value>', scope)}
+            </Mono>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setEdit(null)}>cancel</Button>
+          <Button
+            variant="contained"
+            disabled={busy || !/^[a-z][a-z0-9_]{0,63}$/.test(edit?.key.trim() ?? '') || !edit?.value.trim()}
+            onClick={save}
+          >
+            {busy ? 'saving…' : 'save'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteKey)}
+        title={`delete global setting ${deleteKey ?? ''}`}
+        body={<Typography sx={{ fontSize: 13 }}>The key falls back to its default for every sandbox.</Typography>}
+        confirmLabel="delete setting"
+        danger
+        command={deleteKey ? cliFor.global.settingsDelete(deleteKey, scope) : undefined}
+        onCancel={() => setDeleteKey(null)}
+        onConfirm={async () => {
+          if (!deleteKey) return;
+          try {
+            await api.deleteGlobalSetting(deleteKey, scope);
+            toast(`global setting deleted · ${deleteKey}`);
+            settings.reload();
+          } catch (err) {
+            toast('delete failed', { kind: 'err', detail: (err as Error).message });
+          }
+          setDeleteKey(null);
+        }}
+      />
+    </Panel>
+  );
+}
+
+/** Gateway-global policy lock: `policy get/set/list/delete --global`. */
+function GlobalPolicyPanel({ scope, toast }: { scope: Scope; toast: ToastFn }) {
+  const policy = useAsync(() => api.globalPolicy(scope), { deps: [scope.gateway] });
+  const history = useAsync(() => api.globalPolicyHistory(scope), { deps: [scope.gateway] });
+  const [yaml, setYaml] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmUnlock, setConfirmUnlock] = useState(false);
+  // After unlock the CLI still returns the last revision, marked superseded.
+  const locked = policy.data?.status === 'loaded';
+
+  const apply = async () => {
+    if (yaml === null) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.setGlobalPolicy(yaml, scope);
+      toast('global policy applied');
+      setYaml(null);
+      policy.reload();
+      history.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Panel>
+      <SectionLabel
+        right={
+          <Stack direction="row" spacing={0.5}>
+            <HintTip title="set the gateway-global policy" command={cliFor.global.policySet(scope)}>
+              <Button size="small" color="inherit" onClick={() => setYaml(locked ? yamlStringify(policy.data) : 'version: 1\n')}>
+                set
+              </Button>
+            </HintTip>
+            {locked ? (
+              <HintTip title="remove the global policy lock" command={cliFor.global.policyDelete(scope)}>
+                <Button size="small" color="error" onClick={() => setConfirmUnlock(true)}>
+                  unlock
+                </Button>
+              </HintTip>
+            ) : null}
+          </Stack>
+        }
+      >
+        global policy
+      </SectionLabel>
+      {policy.loading ? <LoadingBlock rows={2} /> : null}
+      {policy.error ? <ErrorNote message={policy.error} onRetry={policy.reload} /> : null}
+      {locked ? (
+        <Stack spacing={1}>
+          <Mono dim sx={{ fontSize: 11 }}>
+            locked · applies to every sandbox · {history.data?.revisions?.length ?? 0} revision(s)
+          </Mono>
+          <CodeBlock value={yamlStringify(policy.data)} maxHeight={180} title="effective global policy" />
+        </Stack>
+      ) : (
+        <Typography sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.6 }}>
+          no global policy — each sandbox controls its own. Setting one locks policy control at the gateway.
+        </Typography>
+      )}
+
+      <Dialog open={yaml !== null} onClose={() => setYaml(null)} maxWidth="md" fullWidth>
+        <DialogTitle sx={{ fontSize: 16 }}>set global policy</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.5}>
+            <TextField
+              multiline
+              minRows={12}
+              maxRows={24}
+              value={yaml ?? ''}
+              onChange={(e) => setYaml(e.target.value)}
+              slotProps={{ input: { sx: { fontFamily: MONO, fontSize: 12 } } }}
+              fullWidth
+            />
+            {error ? <ErrorNote message={error} /> : null}
+            <Mono dim sx={{ fontSize: 11 }}>{cliFor.global.policySet(scope)}</Mono>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setYaml(null)}>cancel</Button>
+          <Button variant="contained" disabled={busy || !yaml?.trim()} onClick={apply}>
+            {busy ? 'applying…' : 'apply globally'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmUnlock}
+        title="remove the global policy lock"
+        body={
+          <Typography sx={{ fontSize: 13 }}>
+            Sandboxes regain control of their own policy. The stored global revisions are deleted.
+          </Typography>
+        }
+        confirmLabel="remove lock"
+        danger
+        command={cliFor.global.policyDelete(scope)}
+        onCancel={() => setConfirmUnlock(false)}
+        onConfirm={async () => {
+          try {
+            await api.deleteGlobalPolicy(scope);
+            toast('global policy lock removed');
+            policy.reload();
+            history.reload();
+          } catch (err) {
+            toast('unlock failed', { kind: 'err', detail: (err as Error).message });
+          }
+          setConfirmUnlock(false);
+        }}
+      />
+    </Panel>
   );
 }

@@ -998,5 +998,10 @@ export function isAdminOnly(method: string, pathname: string): boolean {
   if (pathname === '/api/services' || pathname === '/api/forwards') return method !== 'GET';
   if (pathname === '/api/templates' || pathname === '/api/providers') return method !== 'GET';
   if (pathname === '/api/profiles/import') return true;
+  // workspace membership and gateway-global settings/policy are platform-admin surface
+  if (pathname.startsWith('/api/workspaces')) return method !== 'GET';
+  if (pathname.startsWith('/api/global/')) return method !== 'GET';
+  // secret metadata reads stay open (values are never returned); writes are admin-only
+  if (pathname.startsWith('/api/secrets')) return method !== 'GET';
   return false;
 }

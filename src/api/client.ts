@@ -5,7 +5,9 @@ import type {
   Context,
   EntraTenant,
   ExecResult,
+  FileEntry,
   GatewayAddResult,
+  GlobalSettings,
   GatewayHealth,
   GatewayMetadata,
   GatewayRecord,
@@ -23,6 +25,8 @@ import type {
   SandboxTemplate,
   ServiceEndpoint,
   Workspace,
+  WorkspaceMember,
+  WorkspaceSecret,
 } from './types';
 
 export class ApiError extends Error {
@@ -83,6 +87,17 @@ const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
 const del = <T>(path: string) => request<T>(path, { method: 'DELETE' });
 
+export interface SecretBody {
+  name?: string;
+  source?: 'value' | 'env' | 'vault';
+  value?: string;
+  valueEnv?: string;
+  vaultRef?: string;
+  allowedEndpoints?: string[];
+  description?: string;
+  labels?: Record<string, string>;
+}
+
 export interface CreateSandboxBody {
   name?: string;
   from?: string;
@@ -98,6 +113,8 @@ export interface CreateSandboxBody {
   expose?: string[];
   restartPolicy?: string;
   detach?: boolean;
+  /** Custom policy YAML; the bridge writes it to a temp file for --policy. */
+  policy?: string;
 }
 
 export const api = {
@@ -179,8 +196,8 @@ export const api = {
       `/api/sandboxes/${encodeURIComponent(name)}/policy${scopeParams(scope)}`,
     ),
 
-  services: (scope: Scope) =>
-    get<{ services: ServiceEndpoint[] }>(`/api/services${scopeParams(scope)}`),
+  services: (scope: Scope, all = false) =>
+    get<{ services: ServiceEndpoint[] }>(`/api/services${scopeParams(scope, { all: all ? 1 : undefined })}`),
 
   exposeService: (body: { sandbox: string; port: string; service?: string }, scope: Scope) =>
     post<string>(`/api/services${scopeParams(scope)}`, body),
@@ -198,8 +215,8 @@ export const api = {
   stopForward: (port: string, sandbox: string, scope: Scope) =>
     del<string>(`/api/forwards/${encodeURIComponent(port)}/${encodeURIComponent(sandbox)}${scopeParams(scope)}`),
 
-  templates: (scope: Scope) =>
-    get<{ templates: SandboxTemplate[] }>(`/api/templates${scopeParams(scope)}`),
+  templates: (scope: Scope, all = false) =>
+    get<{ templates: SandboxTemplate[] }>(`/api/templates${scopeParams(scope, { all: all ? 1 : undefined })}`),
 
   createTemplate: (body: Record<string, unknown>, scope: Scope) =>
     post<unknown>(`/api/templates${scopeParams(scope)}`, body),
@@ -207,7 +224,8 @@ export const api = {
   deleteTemplate: (name: string, scope: Scope) =>
     del<string>(`/api/templates/${encodeURIComponent(name)}${scopeParams(scope)}`),
 
-  profiles: (scope: Scope) => get<ProviderProfile[]>(`/api/profiles${scopeParams(scope)}`),
+  profiles: (scope: Scope, all = false) =>
+    get<ProviderProfile[]>(`/api/profiles${scopeParams(scope, { all: all ? 1 : undefined })}`),
 
   profileDetail: (id: string, scope: Scope, global = false) =>
     get<ProviderProfile>(
@@ -233,7 +251,8 @@ export const api = {
   deleteProfile: (id: string, scope: Scope, global = false) =>
     del<string>(`/api/profiles/${encodeURIComponent(id)}${scopeParams(scope, { global: global ? 1 : undefined })}`),
 
-  providers: (scope: Scope) => get<ProviderList>(`/api/providers${scopeParams(scope)}`),
+  providers: (scope: Scope, all = false) =>
+    get<ProviderList>(`/api/providers${scopeParams(scope, { all: all ? 1 : undefined })}`),
 
   createProvider: (
     body: {
@@ -318,6 +337,77 @@ export const api = {
     }),
 
   workspaces: (scope: Scope) => get<{ workspaces: Workspace[] }>(`/api/workspaces${scopeParams(scope)}`),
+
+  createWorkspace: (name: string, scope: Scope, labels?: Record<string, string>) =>
+    post<Workspace>(`/api/workspaces${scopeParams(scope)}`, { name, labels }),
+
+  deleteWorkspace: (name: string, scope: Scope) =>
+    del<string>(`/api/workspaces/${encodeURIComponent(name)}${scopeParams(scope)}`),
+
+  workspaceMembers: (name: string, scope: Scope) =>
+    get<{ members: WorkspaceMember[] }>(
+      `/api/workspaces/${encodeURIComponent(name)}/members${scopeParams(scope)}`,
+    ),
+
+  addWorkspaceMember: (name: string, subject: string, role: 'user' | 'admin', scope: Scope) =>
+    post<string>(`/api/workspaces/${encodeURIComponent(name)}/members${scopeParams(scope)}`, { subject, role }),
+
+  removeWorkspaceMember: (name: string, subject: string, scope: Scope) =>
+    del<string>(
+      `/api/workspaces/${encodeURIComponent(name)}/members/${encodeURIComponent(subject)}${scopeParams(scope)}`,
+    ),
+
+  // --- workspace secrets ---
+  secrets: (scope: Scope) => get<{ secrets: WorkspaceSecret[] }>(`/api/secrets${scopeParams(scope)}`),
+
+  secret: (name: string, scope: Scope) =>
+    get<WorkspaceSecret>(`/api/secrets/${encodeURIComponent(name)}${scopeParams(scope)}`),
+
+  createSecret: (body: SecretBody, scope: Scope) =>
+    post<WorkspaceSecret>(`/api/secrets${scopeParams(scope)}`, body),
+
+  updateSecret: (name: string, body: SecretBody, scope: Scope) =>
+    post<WorkspaceSecret>(`/api/secrets/${encodeURIComponent(name)}/update${scopeParams(scope)}`, body),
+
+  deleteSecret: (name: string, scope: Scope) =>
+    del<string>(`/api/secrets/${encodeURIComponent(name)}${scopeParams(scope)}`),
+
+  // --- gateway-global settings & policy ---
+  globalSettings: (scope: Scope) => get<GlobalSettings>(`/api/global/settings${scopeParams(scope)}`),
+
+  setGlobalSetting: (key: string, value: string, scope: Scope) =>
+    post<string>(`/api/global/settings${scopeParams(scope)}`, { key, value }),
+
+  deleteGlobalSetting: (key: string, scope: Scope) =>
+    del<string>(`/api/global/settings/${encodeURIComponent(key)}${scopeParams(scope)}`),
+
+  globalPolicy: (scope: Scope, rev?: number) =>
+    get<Record<string, unknown> | null>(`/api/global/policy${scopeParams(scope, { rev })}`),
+
+  globalPolicyHistory: (scope: Scope) =>
+    get<{ revisions: Array<Record<string, unknown>> }>(`/api/global/policy/history${scopeParams(scope)}`),
+
+  setGlobalPolicy: (yaml: string, scope: Scope) =>
+    post<{ output: string; args: string[] }>(`/api/global/policy${scopeParams(scope)}`, { yaml }),
+
+  deleteGlobalPolicy: (scope: Scope) => del<string>(`/api/global/policy${scopeParams(scope)}`),
+
+  // --- sandbox files ---
+  files: (name: string, path: string, scope: Scope) =>
+    get<{ path: string; entries: FileEntry[] }>(
+      `/api/sandboxes/${encodeURIComponent(name)}/files${scopeParams(scope, { path })}`,
+    ),
+
+  uploadFile: async (name: string, path: string, file: File, scope: Scope): Promise<{ ok: boolean; output: string }> => {
+    const url = `/api/sandboxes/${encodeURIComponent(name)}/files/upload${scopeParams(scope, { path, filename: file.name })}`;
+    const res = await fetch(url, { method: 'POST', body: file });
+    const payload = (await res.json().catch(() => null)) as { ok?: boolean; output?: string; error?: string } | null;
+    if (!res.ok) throw new ApiError(payload?.error ?? `upload failed (${res.status})`);
+    return { ok: true, output: payload?.output ?? '' };
+  },
+
+  downloadUrl: (name: string, path: string, scope: Scope) =>
+    `/api/sandboxes/${encodeURIComponent(name)}/files/download${scopeParams(scope, { path })}`,
 
   settingsText: (name: string, scope: Scope) =>
     get<string>(`/api/settings/${encodeURIComponent(name)}${scopeParams(scope)}`),

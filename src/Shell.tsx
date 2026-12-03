@@ -71,6 +71,7 @@ export function ShellProvider({ children }: { children: ReactNode }) {
         <Alert
           severity={active?.kind === 'err' ? 'error' : active?.kind === 'info' ? 'info' : 'success'}
           variant="filled"
+          onClose={active ? () => dismiss(active.id) : undefined}
           icon={
             active?.kind === 'err' ? (
               <ErrorOutlineRoundedIcon fontSize="small" />

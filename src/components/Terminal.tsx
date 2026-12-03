@@ -161,8 +161,8 @@ export function TerminalPanel({
         <Chip
           label={
             mode === 'workload'
-              ? `openshell sandbox connect ${name}`
-              : `openshell sandbox exec ${name} --tty -- $SHELL`
+              ? `openshell${scope.workspace ? ` --workspace ${scope.workspace}` : ''} sandbox connect ${name}`
+              : `openshell${scope.workspace ? ` --workspace ${scope.workspace}` : ''} sandbox exec ${name} --tty -- $SHELL`
           }
           size="small"
           variant="outlined"

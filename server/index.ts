@@ -101,6 +101,7 @@ interface Query {
   probe?: boolean;
   format?: string;
   global?: boolean;
+  path?: string;
 }
 
 function q(url: URL): Query {
@@ -118,6 +119,7 @@ function q(url: URL): Query {
     probe: p.get('probe') === '1',
     format: p.get('format') ?? undefined,
     global: p.get('global') === '1',
+    path: p.get('path') ?? undefined,
   };
 }
 
@@ -130,6 +132,43 @@ function safePort(value: unknown, what = 'port'): string {
   const s = String(value ?? '');
   if (!/^(\d{1,5}(:\d{1,5})?)$/.test(s)) throw new Error(`invalid ${what}: ${s}`);
   return s;
+}
+
+/** Absolute sandbox path, no traversal, no shell metacharacters. */
+function safePath(value: string | undefined, what = 'path'): string {
+  const p = String(value ?? '');
+  if (!/^\/(?:[\w.@-]+(?:\/[\w.@-]+)*\/?)?$/.test(p) || p.split('/').includes('..')) {
+    throw new Error(`invalid ${what}: ${JSON.stringify(p)}`);
+  }
+  return p;
+}
+
+/** OIDC subject: opaque but must not look like a flag or carry whitespace. */
+function safeSubject(value: unknown): string {
+  const s = String(value ?? '');
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,254}$/.test(s)) throw new Error(`invalid subject: ${JSON.stringify(s)}`);
+  return s;
+}
+
+/** Workspace names are DNS-1123 labels, max 19 chars (CLI rule). */
+function safeWorkspaceName(value: unknown): string {
+  const s = String(value ?? '');
+  if (!/^[a-z0-9]([-a-z0-9]{0,17}[a-z0-9])?$/.test(s)) throw new Error(`invalid workspace name: ${JSON.stringify(s)}`);
+  return s;
+}
+
+function safeSettingKey(value: unknown): string {
+  const key = String(value ?? '').trim();
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(key)) throw new Error(`invalid setting key: ${key}`);
+  return key;
+}
+
+// The dashboard release line this console is built for; a gateway on another
+// major.minor may speak a different API (mirrors the upstream compatibility rule).
+const CONSOLE_GATEWAY_LINE = '0.1';
+function gatewayCompat(version: unknown) {
+  const line = /^(\d+\.\d+)/.exec(String(version ?? ''))?.[1] ?? '';
+  return { console_line: CONSOLE_GATEWAY_LINE, gateway_line: line, supported: !line || line === CONSOLE_GATEWAY_LINE };
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +195,15 @@ async function readContext(opts: Query) {
       .then((s) => s.trim().replace(/^openshell\s+/, ''))
       .catch(() => 'unknown'),
   ]);
-  return { status, whoami, gateways, workspaces, cli_version: version, binary: BIN };
+  return {
+    status,
+    whoami,
+    gateways,
+    workspaces,
+    cli_version: version,
+    binary: BIN,
+    compat: gatewayCompat((status as Record<string, unknown>).version),
+  };
 }
 
 async function listSandboxes(opts: Query) {
@@ -205,9 +252,11 @@ interface CreateBody {
   restartPolicy?: string;
   detach?: boolean;
   keep?: boolean;
+  /** Custom policy YAML, passed to the CLI as a temp file via --policy. */
+  policy?: string;
 }
 
-function createArgs(body: CreateBody): string[] {
+function createArgs(body: CreateBody, policyFile?: string): string[] {
   const args = ['sandbox', 'create', '-o', 'json'];
   if (body.name) args.push('--name', safeName(body.name, 'sandbox name'));
   if (body.template) args.push('--template', safeName(body.template, 'template name'));
@@ -230,6 +279,7 @@ function createArgs(body: CreateBody): string[] {
   }
   for (const [k, v] of Object.entries(body.labels ?? {})) args.push('--label', `${k}=${v}`);
   for (const p of body.providers ?? []) args.push('--provider', safeName(p, 'provider'));
+  if (policyFile) args.push('--policy', policyFile);
   for (const f of body.forward ?? []) args.push('--forward', safePort(f, 'forward'));
   for (const e of body.expose ?? []) args.push('--expose', safePort(e, 'expose'));
   if (body.restartPolicy && body.restartPolicy !== 'never') {
@@ -260,7 +310,13 @@ interface TemplateDoc {
  * resources keep the plain --template path and its lineage.
  */
 async function createSandboxResolved(b: CreateBody, opts: Query): Promise<Json> {
-  if (!b.template) return runJson<Json>(createArgs(b), { ...opts, timeoutMs: 5 * 60_000 });
+  // A create-time policy arrives as YAML text; the CLI only takes a file path.
+  if (b.policy?.trim()) return withTempFile(b.policy, 'yaml', (file) => createSandboxWithPolicy(b, opts, file));
+  return createSandboxWithPolicy(b, opts);
+}
+
+async function createSandboxWithPolicy(b: CreateBody, opts: Query, policyFile?: string): Promise<Json> {
+  if (!b.template) return runJson<Json>(createArgs(b, policyFile), { ...opts, timeoutMs: 5 * 60_000 });
   const tpl = await runJson<TemplateDoc>(
     ['sandbox', 'template', 'get', safeName(b.template, 'template name'), '-o', 'json'],
     opts,
@@ -270,7 +326,7 @@ async function createSandboxResolved(b: CreateBody, opts: Query): Promise<Json> 
   const memOverride = b.memory?.trim() && b.memory.trim() !== res.memory ? b.memory.trim() : null;
   const gpuOverride = b.gpu ? b.gpu : null;
   if (!cpuOverride && !memOverride && !gpuOverride) {
-    return runJson<Json>(createArgs(b), { ...opts, timeoutMs: 5 * 60_000 });
+    return runJson<Json>(createArgs(b, policyFile), { ...opts, timeoutMs: 5 * 60_000 });
   }
 
   const derived = `os-ovr-${crypto.randomUUID().slice(0, 8)}`;
@@ -291,7 +347,7 @@ async function createSandboxResolved(b: CreateBody, opts: Query): Promise<Json> 
   const body: CreateBody = { ...b, template: derived, cpu: undefined, memory: undefined, gpu: undefined };
   body.labels = { ...(b.labels ?? {}), 'openshell.io/template-source': b.template };
   try {
-    const result = await runJson<Json>(createArgs(body), { ...opts, timeoutMs: 5 * 60_000 });
+    const result = await runJson<Json>(createArgs(body, policyFile), { ...opts, timeoutMs: 5 * 60_000 });
     // best-effort cleanup: the sandbox is already materialized
     runCli(['sandbox', 'template', 'delete', derived], opts).catch(() => {});
     return result;
@@ -695,6 +751,176 @@ function profileSourceArgs(body: ProfileFileBody, file?: string, action?: string
 }
 
 // ---------------------------------------------------------------------------
+// Workspace secrets: value / env / read-only Vault reference sources
+// ---------------------------------------------------------------------------
+
+const VAULT_REF_RE = /^vault:\/\/[A-Za-z0-9_-]+\/[A-Za-z0-9_./-]+(\?kv=[12])?#[A-Za-z0-9_.-]+$/;
+
+interface SecretBody {
+  name?: string;
+  source?: 'value' | 'env' | 'vault';
+  value?: string;
+  valueEnv?: string;
+  vaultRef?: string;
+  allowedEndpoints?: string[];
+  description?: string;
+  labels?: Record<string, string>;
+}
+
+function safeSecretName(value: unknown): string {
+  const s = String(value ?? '');
+  if (!/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(s)) throw new Error(`invalid secret name: ${JSON.stringify(s)}`);
+  return s;
+}
+
+/** Flags shared by create and update; the value source is added by the caller. */
+function secretMetaArgs(b: SecretBody, creating: boolean): string[] {
+  const args: string[] = [];
+  // The endpoint allowlist is fixed at creation; the CLI rejects changing it.
+  if (creating) {
+    for (const e of b.allowedEndpoints ?? []) {
+      const url = String(e).trim();
+      if (!url) continue;
+      if (!/^https?:\/\/[^\s]+$/.test(url)) throw new Error(`invalid allowed endpoint: ${url}`);
+      args.push('--allowed-endpoint', url);
+    }
+  }
+  if (b.description !== undefined) {
+    const d = String(b.description);
+    if (/[\n\r]/.test(d) || d.length > 256) throw new Error('description must be a single line (≤256 chars)');
+    args.push('--description', d);
+  }
+  for (const [k, v] of Object.entries(b.labels ?? {})) {
+    if (/[\n\r]/.test(k) || /[\n\r]/.test(String(v))) throw new Error('label may not contain a newline');
+    args.push('--label', `${k}=${v}`);
+  }
+  return args;
+}
+
+/** Non-file value sources; 'value' is handled via a temp file by the caller. */
+function secretSourceArgs(b: SecretBody): string[] {
+  if (b.source === 'env') {
+    const env = String(b.valueEnv ?? '');
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(env)) throw new Error(`invalid environment variable name: ${env}`);
+    return ['--value-env', env];
+  }
+  if (b.source === 'vault') {
+    const ref = String(b.vaultRef ?? '').trim();
+    if (!VAULT_REF_RE.test(ref)) {
+      throw new Error('vault reference must be vault://<mount>/<path>[?kv=1|2]#<field>');
+    }
+    return ['--vault-ref', ref];
+  }
+  return [];
+}
+
+/** Secret values are stored exactly as written — no trimming, private temp file. */
+function withValueFile<T>(value: string, fn: (file: string) => Promise<T>): Promise<T> {
+  if (!value) throw new Error('secret value is required');
+  if (value.length > 64 * 1024) throw new Error('secret value is too large (limit 64 KiB)');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openshell-ui-secret-'));
+  const file = path.join(dir, 'value');
+  fs.writeFileSync(file, value, { mode: 0o600 });
+  return fn(file).finally(() => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  });
+}
+
+async function writeSecret(name: string | null, b: SecretBody, opts: Query): Promise<Json> {
+  const creating = name === null;
+  const args = creating
+    ? ['secret', 'create', safeSecretName(b.name), '-o', 'json']
+    : ['secret', 'update', safeSecretName(name), '-o', 'json'];
+  const meta = secretMetaArgs(b, creating);
+  const run = (source: string[]) =>
+    runJson<Json>([...args, ...source, ...meta], { ...opts, timeoutMs: 60_000 });
+  if (b.source === 'value') {
+    return withValueFile(String(b.value ?? ''), (file) => run(['--value-file', file]));
+  }
+  const source = secretSourceArgs(b);
+  if (!creating && source.length === 0 && meta.length === 0) throw new Error('nothing to update');
+  return run(source);
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox files: browse via exec, transfer via `sandbox upload/download`
+// ---------------------------------------------------------------------------
+
+async function listFiles(name: string, opts: Query) {
+  // /sandbox is the sandbox user's workspace root; / is not readable by it.
+  const path = safePath(opts.path ?? '/sandbox', 'directory');
+  const out = await runCli(['sandbox', 'exec', safeName(name), '--no-tty', '--', 'ls', '-1ap', path], {
+    ...opts,
+    timeoutMs: 30_000,
+  });
+  const entries = stripAnsi(out)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && l !== './' && l !== '../')
+    .map((l) => ({ name: l.replace(/\/$/, ''), dir: l.endsWith('/') }))
+    .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+  return { path, entries };
+}
+
+const UPLOAD_LIMIT = 100 * 1024 * 1024;
+
+/** Raw-body upload: browser sends the file bytes, the bridge hands them to the CLI. */
+async function uploadFile(req: http.IncomingMessage, res: http.ServerResponse, name: string, url: URL) {
+  const opts = q(url);
+  const dir = safePath(url.searchParams.get('path') ?? '/sandbox', 'destination directory');
+  const fileName = String(url.searchParams.get('filename') ?? '');
+  if (!/^[\w.@-]{1,128}$/.test(fileName)) throw new Error(`invalid filename: ${JSON.stringify(fileName)}`);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > UPLOAD_LIMIT) throw new Error('file too large (limit 100 MiB)');
+    chunks.push(c as Buffer);
+  }
+  if (!size) throw new Error('empty file');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'openshell-ui-upload-'));
+  const local = path.join(tmp, fileName);
+  fs.writeFileSync(local, Buffer.concat(chunks), { mode: 0o600 });
+  try {
+    // trailing slash + --no-git-ignore: place the file inside the directory unfiltered
+    const output = await runCli(
+      ['sandbox', 'upload', safeName(name), local, dir.endsWith('/') ? dir : `${dir}/`, '--no-git-ignore'],
+      { ...opts, timeoutMs: 5 * 60_000 },
+    );
+    send(res, 200, { ok: true, output: stripAnsi(output) });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Download: the CLI writes into a private temp dir, the bridge streams it back. */
+async function downloadFile(res: http.ServerResponse, name: string, url: URL) {
+  const opts = q(url);
+  const remote = safePath(url.searchParams.get('path') ?? undefined, 'file path');
+  if (remote === '/' || remote.endsWith('/')) throw new Error('download needs a file path, not a directory');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'openshell-ui-download-'));
+  try {
+    await runCli(['sandbox', 'download', safeName(name), remote, tmp], { ...opts, timeoutMs: 5 * 60_000 });
+    const file = path.join(tmp, path.basename(remote));
+    if (!fs.existsSync(file)) throw new Error('download produced no file');
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': `attachment; filename="${path.basename(remote)}"`,
+      'content-length': fs.statSync(file).size,
+      'cache-control': 'no-store',
+    });
+    fs.createReadStream(file).pipe(res);
+  } finally {
+    // the stream reads asynchronously; clean up once it ends (or fails)
+    res.on('close', () => fs.rmSync(tmp, { recursive: true, force: true }));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // HTTP plumbing
 // ---------------------------------------------------------------------------
 
@@ -933,7 +1159,7 @@ const routes: Route[] = [
     runCli(['rule', 'clear', safeName(m.name)], { ...opts, timeoutMs: 2 * 60_000 }),
   ),
   route('GET', '/api/services', (_m, _b, opts) =>
-    runJson<Json>(['service', 'list', '-o', 'json'], opts),
+    runJson<Json>(['service', 'list', '-o', 'json', ...(opts.all ? ['--all-workspaces'] : [])], opts),
   ),
   route('POST', '/api/services', (_m, body, opts) => {
     const b = (body ?? {}) as { sandbox?: string; port?: string; service?: string; authorizationMode?: string };
@@ -956,7 +1182,7 @@ const routes: Route[] = [
     runCli(['forward', 'stop', safePort(m.port, 'port'), safeName(m.sandbox, 'sandbox')], opts),
   ),
   route('GET', '/api/templates', (_m, _b, opts) =>
-    runJson<Json>(['sandbox', 'template', 'list', '-o', 'json'], opts),
+    runJson<Json>(['sandbox', 'template', 'list', '-o', 'json', ...(opts.all ? ['--all-workspaces'] : [])], opts),
   ),
   route('POST', '/api/templates', async (_m, body, opts) => {
     const b = (body ?? {}) as { name?: string; image?: string; cpu?: string; memory?: string };
@@ -971,7 +1197,9 @@ const routes: Route[] = [
   route('DELETE', '/api/templates/:name', (m, _b, opts) =>
     runCli(['sandbox', 'template', 'delete', safeName(m.name, 'template')], opts),
   ),
-  route('GET', '/api/profiles', (_m, _b, opts) => runJson<Json>(['profile', 'list', '-o', 'json'], opts)),
+  route('GET', '/api/profiles', (_m, _b, opts) =>
+    runJson<Json>(['profile', 'list', '-o', 'json', ...(opts.all ? ['--all-workspaces'] : [])], opts),
+  ),
   route('GET', '/api/profiles/:id/export', (m, _b, opts) => {
     const format = opts.format === 'json' ? 'json' : 'yaml';
     const args = ['profile', 'export', safeProfileId(m.id), '-o', format];
@@ -1029,7 +1257,7 @@ const routes: Route[] = [
     return runCli(args, { ...opts, timeoutMs: 2 * 60_000 });
   }),
   route('GET', '/api/providers', (_m, _b, opts) =>
-    runJson<Json>(['provider', 'list', '-o', 'json'], opts),
+    runJson<Json>(['provider', 'list', '-o', 'json', ...(opts.all ? ['--all-workspaces'] : [])], opts),
   ),
   route('POST', '/api/providers', (_m, body, opts) => {
     const b = (body ?? {}) as {
@@ -1099,6 +1327,95 @@ const routes: Route[] = [
   route('GET', '/api/settings/:name', (m, _b, opts) =>
     runCli(['settings', 'get', safeName(m.name, 'sandbox')], opts),
   ),
+  // --- workspace CRUD + members ---
+  route('POST', '/api/workspaces', (_m, body, opts) => {
+    const b = (body ?? {}) as { name?: string; labels?: Record<string, string> };
+    const args = ['workspace', 'create', '--name', safeWorkspaceName(b.name), '-o', 'json'];
+    for (const [k, v] of Object.entries(b.labels ?? {})) {
+      if (/[\n\r]/.test(k) || /[\n\r]/.test(String(v))) throw new Error('label may not contain a newline');
+      args.push('--label', `${k}=${v}`);
+    }
+    return runJson<Json>(args, { ...opts, timeoutMs: 60_000 });
+  }),
+  route('DELETE', '/api/workspaces/:name', (m, _b, opts) =>
+    runCli(['workspace', 'delete', safeWorkspaceName(m.name)], { ...opts, timeoutMs: 60_000 }),
+  ),
+  route('GET', '/api/workspaces/:name/members', (m, _b, opts) =>
+    runJson<Json>(
+      ['workspace', 'member', 'list', '--workspace', safeWorkspaceName(m.name), '-o', 'json', '--page-size', '200'],
+      opts,
+    ),
+  ),
+  route('POST', '/api/workspaces/:name/members', (m, body, opts) => {
+    const b = (body ?? {}) as { subject?: string; role?: string };
+    const role = String(b.role ?? '');
+    if (role !== 'user' && role !== 'admin') throw new Error(`invalid member role: ${role}`);
+    return runCli(
+      ['workspace', 'member', 'add', '--workspace', safeWorkspaceName(m.name), '--subject', safeSubject(b.subject), '--role', role],
+      { ...opts, timeoutMs: 60_000 },
+    );
+  }),
+  route('DELETE', '/api/workspaces/:name/members/:subject', (m, _b, opts) =>
+    runCli(
+      ['workspace', 'member', 'remove', '--workspace', safeWorkspaceName(m.name), '--subject', safeSubject(m.subject)],
+      { ...opts, timeoutMs: 60_000 },
+    ),
+  ),
+  // --- gateway-global settings ---
+  route('GET', '/api/global/settings', (_m, _b, opts) =>
+    runJson<Json>(['settings', 'get', '--global', '--json'], opts),
+  ),
+  route('POST', '/api/global/settings', (_m, body, opts) => {
+    const b = (body ?? {}) as { key?: string; value?: string };
+    const key = safeSettingKey(b.key);
+    const value = String(b.value ?? '').trim();
+    if (!value || /[\n\r]/.test(value)) throw new Error('setting value must be a single non-empty line');
+    return runCli(['settings', 'set', '--global', '--key', key, '--value', value, '--yes'], {
+      ...opts,
+      timeoutMs: 60_000,
+    });
+  }),
+  route('DELETE', '/api/global/settings/:key', (m, _b, opts) =>
+    runCli(['settings', 'delete', '--global', '--key', safeSettingKey(m.key), '--yes'], { ...opts, timeoutMs: 60_000 }),
+  ),
+  // --- gateway-global policy ---
+  route('GET', '/api/global/policy/history', (_m, _b, opts) =>
+    runJson<Json>(['policy', 'list', '--global', '-o', 'json', '--page-size', '50'], opts),
+  ),
+  route('GET', '/api/global/policy', (_m, _b, opts) => {
+    const args = ['policy', 'get', '--global', '--full', '-o', 'json'];
+    if (opts.rev) args.push('--rev', String(opts.rev));
+    return runJson<Json>(args, opts).catch(() => null);
+  }),
+  route('POST', '/api/global/policy', (_m, body, opts) => {
+    const yaml = String(((body ?? {}) as { yaml?: string }).yaml ?? '');
+    return withTempFile(yaml, 'yaml', async (file) => {
+      const output = await runCli(['policy', 'set', '--global', '--policy', file, '--yes'], {
+        ...opts,
+        timeoutMs: 3 * 60_000,
+      });
+      return { output, args: ['policy', 'set', '--global', '--policy', '<temp.yaml>', '--yes'] };
+    });
+  }),
+  route('DELETE', '/api/global/policy', (_m, _b, opts) =>
+    runCli(['policy', 'delete', '--global', '--yes'], { ...opts, timeoutMs: 60_000 }),
+  ),
+  // --- workspace secrets (values never leave the gateway) ---
+  route('GET', '/api/secrets', (_m, _b, opts) =>
+    runJson<Json>(['secret', 'list', '-o', 'json', '--page-size', '200'], opts),
+  ),
+  route('GET', '/api/secrets/:name', (m, _b, opts) =>
+    runJson<Json>(['secret', 'get', safeSecretName(m.name), '-o', 'json'], opts),
+  ),
+  route('POST', '/api/secrets', (_m, body, opts) => writeSecret(null, (body ?? {}) as SecretBody, opts)),
+  route('POST', '/api/secrets/:name/update', (m, body, opts) =>
+    writeSecret(m.name, (body ?? {}) as SecretBody, opts),
+  ),
+  route('DELETE', '/api/secrets/:name', (m, _b, opts) =>
+    runCli(['secret', 'delete', safeSecretName(m.name)], { ...opts, timeoutMs: 60_000 }),
+  ),
+  // --- sandbox file browsing (upload/download are intercepted before routing) ---
+  route('GET', '/api/sandboxes/:name/files', (m, _b, opts) => listFiles(safeName(m.name), opts)),
 ];
 
 const STATIC_TYPES: Record<string, string> = {
@@ -1183,6 +1500,37 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         send(res, 403, { error: 'this operation requires the admin role' });
         return;
       }
+    }
+    // Binary transfers bypass the JSON body/response plumbing.
+    const upload = /^\/api\/sandboxes\/([^/]+)\/files\/upload$/.exec(url.pathname);
+    if (method === 'POST' && upload) {
+      try {
+        await uploadFile(req, res, decodeURIComponent(upload[1]), url);
+      } catch (err) {
+        const cli = err as CliError;
+        send(res, 400, {
+          error: cli instanceof CliError ? cli.message : String((err as Error).message ?? err),
+          args: cli.args ?? null,
+          exit_code: cli.exitCode ?? null,
+        });
+      }
+      return;
+    }
+    const download = /^\/api\/sandboxes\/([^/]+)\/files\/download$/.exec(url.pathname);
+    if (method === 'GET' && download) {
+      try {
+        await downloadFile(res, decodeURIComponent(download[1]), url);
+      } catch (err) {
+        const cli = err as CliError;
+        if (!res.headersSent) {
+          send(res, 400, {
+            error: cli instanceof CliError ? cli.message : String((err as Error).message ?? err),
+            args: cli.args ?? null,
+            exit_code: cli.exitCode ?? null,
+          });
+        } else res.end();
+      }
+      return;
     }
     for (const r of routes) {
       if (r.method !== method) continue;

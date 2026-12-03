@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Autocomplete,
   Box,
@@ -36,7 +36,9 @@ import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
+import UploadFileRoundedIcon from '@mui/icons-material/UploadFileRounded';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { stringify as yamlStringify } from 'yaml';
 
 import { api, type CreateSandboxBody } from '../api/client';
 import { useAsync, useNow } from '../hooks';
@@ -78,13 +80,14 @@ export default function SandboxList() {
   const [params, setParams] = useSearchParams();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [allWs, setAllWs] = useState(false);
   const [creating, setCreating] = useState(params.get('new') === '1');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const now = useNow(2000);
 
-  const state = useAsync(() => api.sandboxes(scope), {
-    deps: [scope.gateway, scope.workspace],
+  const state = useAsync(() => api.sandboxes(scope, allWs), {
+    deps: [scope.gateway, scope.workspace, allWs],
     intervalMs: 4000,
   });
   const templates = useAsync(() => api.templates(scope), { deps: [scope.gateway, scope.workspace] });
@@ -178,6 +181,12 @@ export default function SandboxList() {
               </ToggleButton>
             ))}
           </ToggleButtonGroup>
+          <HintTip title="list sandboxes across every workspace" command={cliFor.sandbox.list(scope, true)}>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+              <Switch size="small" checked={allWs} onChange={(_, v) => setAllWs(v)} />
+              <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>all workspaces</Typography>
+            </Stack>
+          </HintTip>
           {state.refreshing ? (
             <Mono dim sx={{ fontSize: 11 }}>
               refreshing…
@@ -241,7 +250,7 @@ export default function SandboxList() {
                     <TableRow
                       key={s.id}
                       hover
-                      onClick={() => navigate(`/sandboxes/${s.name}`)}
+                      onClick={() => navigate(`/sandboxes/${s.name}${allWs ? `?ws=${encodeURIComponent(s.workspace)}` : ''}`)}
                       sx={{ cursor: 'pointer' }}
                     >
                       <TableCell>
@@ -306,7 +315,7 @@ export default function SandboxList() {
                               title="open terminal"
                               color="primary"
                               onClick={() => {
-                                navigate(`/sandboxes/${s.name}?tab=terminal`);
+                                navigate(`/sandboxes/${s.name}?tab=terminal${allWs ? `&ws=${encodeURIComponent(s.workspace)}` : ''}`);
                               }}
                             >
                               <OpenInNewRoundedIcon fontSize="small" />
@@ -381,6 +390,7 @@ export default function SandboxList() {
         onClose={() => setCreating(false)}
         templates={templates.data?.templates ?? []}
         providerNames={(providers.data?.providers ?? []).map((p) => p.name)}
+        sandboxOptions={(state.data?.sandboxes ?? []).map((s) => ({ name: s.name, workspace: s.workspace }))}
         scope={scope}
         onCreated={(name) => {
           state.reload();
@@ -419,7 +429,23 @@ type CreateForm = {
   gpu: boolean;
   providers: string[];
   env: string;
+  policy: string;
   detach: boolean;
+};
+
+const EMPTY_FORM: CreateForm = {
+  name: '',
+  mode: 'image',
+  from: '',
+  template: '',
+  command: '',
+  cpu: '',
+  memory: '',
+  gpu: false,
+  providers: [],
+  env: '',
+  policy: '',
+  detach: true,
 };
 
 /** The exact `POST /api/sandboxes` body this dialog sends — used by submit and by the preview. */
@@ -435,6 +461,7 @@ function createBody(form: CreateForm): CreateSandboxBody {
   if (form.mode === 'image' && form.from.trim()) body.from = form.from.trim();
   if (form.mode === 'template') body.template = form.template;
   if (form.providers.length) body.providers = form.providers;
+  if (form.policy.trim()) body.policy = form.policy;
   const env = Object.fromEntries(
     form.env
       .split('\n')
@@ -454,6 +481,7 @@ function CreateSandboxDialog({
   onClose,
   templates,
   providerNames,
+  sandboxOptions,
   scope,
   onCreated,
   toast,
@@ -462,29 +490,69 @@ function CreateSandboxDialog({
   onClose: () => void;
   templates: Array<{ name: string; image?: string; resources?: { cpu?: string; memory?: string; gpu?: number } }>;
   providerNames: string[];
+  sandboxOptions: Array<{ name: string; workspace: string }>;
   scope: { gateway?: string; workspace?: string };
   onCreated: (name: string | null) => void;
   toast: (t: string, o?: { kind?: 'ok' | 'err' | 'info'; detail?: string }) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState<CreateForm>({
-    name: '',
-    mode: 'image',
-    from: '',
-    template: '',
-    command: '',
-    cpu: '',
-    memory: '',
-    gpu: false,
-    providers: [],
-    env: '',
-    detach: true,
-  });
+  const [confirmDefaults, setConfirmDefaults] = useState(false);
+  const policyFileRef = useRef<HTMLInputElement>(null);
+  const [form, setForm] = useState<CreateForm>(EMPTY_FORM);
+
+  // Fresh form on every open: leftovers from the last create (a provider chip,
+  // pasted policy) must not silently ride into a new sandbox.
+  useEffect(() => {
+    if (open) {
+      setForm(EMPTY_FORM);
+      setConfirmDefaults(false);
+    }
+  }, [open]);
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
 
+  // Load an existing sandbox's live policy into the editor as a starting point.
+  // The source may sit in another workspace (all-workspaces list), so read it
+  // with its own workspace, not the header scope.
+  const copyPolicyFrom = async (src: { name: string; workspace: string }) => {
+    try {
+      const detail = await api.sandbox(src.name, { ...scope, workspace: src.workspace });
+      // `policy get --full` wraps the document ({hash, active_version, policy: …});
+      // only the inner document is a valid --policy / policy set payload.
+      const doc = (detail.policy as { policy?: unknown } | null)?.policy ?? detail.policy;
+      if (!doc) throw new Error(`${src.name} has no policy`);
+      set('policy', yamlStringify(doc));
+      toast(`policy loaded from ${src.name}`);
+    } catch (err) {
+      toast('could not load policy', { kind: 'err', detail: (err as Error).message });
+    }
+  };
+
   const selectedTemplate = templates.find((t) => t.name === form.template);
+
+  // Nothing filled in: creating would use every gateway default, so show them
+  // for confirmation instead of silently spawning a sandbox.
+  const allDefaults =
+    !form.name.trim() &&
+    !form.from.trim() &&
+    !form.template &&
+    !form.command.trim() &&
+    !form.cpu.trim() &&
+    !form.memory.trim() &&
+    !form.gpu &&
+    form.providers.length === 0 &&
+    !form.env.trim() &&
+    !form.policy.trim();
+  const defaultRows: Array<[string, string]> = [
+    ['name', 'auto-generated by the gateway'],
+    ['image', 'gateway default image'],
+    ['cpu / memory / gpu', 'driver defaults (not set)'],
+    ['main process', 'none — detached keep-alive (--detach)'],
+    ['policy', 'built-in default-deny'],
+    ['providers / env', 'none'],
+    ['scope', `${scope.gateway ?? 'active gateway'} / ${scope.workspace ?? 'default workspace'}`],
+  ];
 
   // The body the create call will send, and the command it maps to — rebuilt
   // from the current form so the preview follows every keystroke.
@@ -516,6 +584,7 @@ function CreateSandboxDialog({
   };
 
   return (
+    <>
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle sx={{ pb: 0.5 }}>New sandbox</DialogTitle>
       <DialogContent>
@@ -673,6 +742,66 @@ function CreateSandboxDialog({
               slotProps={{ htmlInput: { style: { fontFamily: MONO, fontSize: 12.5 } } }}
             />
           </Grid>
+          <Grid size={{ xs: 12 }}>
+            <Stack spacing={1}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  ref={policyFileRef}
+                  type="file"
+                  accept=".yaml,.yml"
+                  hidden
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    set('policy', await file.text());
+                    e.target.value = '';
+                  }}
+                />
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                  startIcon={<UploadFileRoundedIcon />}
+                  onClick={() => policyFileRef.current?.click()}
+                >
+                  load policy file
+                </Button>
+                <TextField
+                  select
+                  size="small"
+                  label="copy from sandbox"
+                  value=""
+                  disabled={sandboxOptions.length === 0}
+                  onChange={(e) => {
+                    const src = sandboxOptions[Number(e.target.value)];
+                    if (src) copyPolicyFrom(src);
+                  }}
+                  sx={{ minWidth: 200 }}
+                >
+                  {sandboxOptions.map((s, i) => (
+                    <MenuItem key={`${s.workspace}/${s.name}`} value={String(i)}>
+                      {s.name} · {s.workspace}
+                    </MenuItem>
+                  ))}
+                </TextField>
+                <Typography sx={{ fontSize: 11.5, color: 'text.secondary' }}>
+                  empty = gateway default-deny policy
+                </Typography>
+              </Stack>
+              <TextField
+                fullWidth
+                multiline
+                minRows={3}
+                maxRows={12}
+                label="--policy (YAML, optional)"
+                value={form.policy}
+                onChange={(e) => set('policy', e.target.value)}
+                placeholder={'version: 1\nnetwork_policies:\n  myrule:\n    endpoints:\n      - host: api.example.com\n        port: 443'}
+                helperText="load a file or copy a sandbox policy, then edit — passed to sandbox create as --policy; version: 1 is required"
+                slotProps={{ htmlInput: { spellCheck: false, style: { fontFamily: MONO, fontSize: 12 } } }}
+              />
+            </Stack>
+          </Grid>
         </Grid>
         <Divider sx={{ my: 2 }} />
         <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
@@ -687,12 +816,39 @@ function CreateSandboxDialog({
         </Button>
         <Button
           variant="contained"
-          onClick={submit}
+          onClick={() => (allDefaults ? setConfirmDefaults(true) : submit())}
           disabled={busy || (form.mode === 'template' && !form.template)}
         >
           {busy ? 'creating…' : 'create sandbox'}
         </Button>
       </DialogActions>
     </Dialog>
+    <ConfirmDialog
+      open={confirmDefaults}
+      title="create with all defaults?"
+      body={
+        <Stack spacing={0.75}>
+          <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 0.5 }}>
+            No parameters were filled in — the sandbox will be created with these defaults:
+          </Typography>
+          {defaultRows.map(([k, v]) => (
+            <Stack key={k} direction="row" spacing={1.5} sx={{ alignItems: 'baseline' }}>
+              <Mono dim sx={{ fontSize: 11.5, minWidth: 150, flexShrink: 0 }}>
+                {k}
+              </Mono>
+              <Mono sx={{ fontSize: 11.5 }}>{v}</Mono>
+            </Stack>
+          ))}
+        </Stack>
+      }
+      confirmLabel="create"
+      command={preview}
+      onCancel={() => setConfirmDefaults(false)}
+      onConfirm={() => {
+        setConfirmDefaults(false);
+        submit();
+      }}
+    />
+    </>
   );
 }

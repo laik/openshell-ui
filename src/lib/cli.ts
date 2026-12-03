@@ -17,7 +17,7 @@
  * no surface for (writing a token file, switching the console role); callers
  * must handle that rather than invent a command.
  */
-import type { CreateSandboxBody, Scope } from '../api/client';
+import type { CreateSandboxBody, Scope, SecretBody } from '../api/client';
 import type { PolicyUpdateBody } from '../api/types';
 
 /** Binary the bridge invokes. Override server-side with OPENSHELL_BIN. */
@@ -151,6 +151,8 @@ function createArgs(body: CreateSandboxBody): Token[] {
   args.push(...kvFlags('--env', body.env));
   args.push(...kvFlags('--label', body.labels));
   args.push(...each('--provider', body.providers));
+  // The bridge writes the YAML to a temp file, like `policy set` does.
+  if (body.policy?.trim()) args.push('--policy', '<temp.yaml>');
   args.push(...each('--forward', body.forward));
   args.push(...each('--expose', body.expose));
   if (body.restartPolicy && body.restartPolicy !== 'never') args.push('--restart-policy', body.restartPolicy);
@@ -421,6 +423,71 @@ export const cliFor = {
     remove: (name: string, scope: Scope): string => argv(scope, ['provider', 'delete', name]),
   },
 
+  /** Workspace CRUD + membership (`/api/workspaces…`). */
+  workspaces: {
+    create: (name: string, scope: Scope, labels?: Record<string, string>): string =>
+      argv(scope, ['workspace', 'create', '--name', name, '-o', 'json', ...kvFlags('--label', labels)]),
+    remove: (name: string, scope: Scope): string => argv(scope, ['workspace', 'delete', name]),
+    members: (name: string, scope: Scope): string =>
+      argv(scope, ['workspace', 'member', 'list', '--workspace', name, '-o', 'json', '--page-size', '200']),
+    addMember: (name: string, subject: string, role: string, scope: Scope): string =>
+      argv(scope, ['workspace', 'member', 'add', '--workspace', name, '--subject', subject, '--role', role]),
+    removeMember: (name: string, subject: string, scope: Scope): string =>
+      argv(scope, ['workspace', 'member', 'remove', '--workspace', name, '--subject', subject]),
+  },
+
+  /** Gateway-global settings and policy (`/api/global/…`). */
+  global: {
+    settingsGet: (scope: Scope): string => argv(scope, ['settings', 'get', '--global', '--json']),
+    settingsSet: (key: string, value: string, scope: Scope): string =>
+      argv(scope, ['settings', 'set', '--global', '--key', key, '--value', value, '--yes']),
+    settingsDelete: (key: string, scope: Scope): string =>
+      argv(scope, ['settings', 'delete', '--global', '--key', key, '--yes']),
+    policyGet: (scope: Scope, rev?: number): string =>
+      argv(scope, ['policy', 'get', '--global', '--full', '-o', 'json', ...(rev ? ['--rev', rev] : [])]),
+    policyHistory: (scope: Scope): string =>
+      argv(scope, ['policy', 'list', '--global', '-o', 'json', '--page-size', '50']),
+    /** The bridge writes the YAML to a temp file, like sandbox `policy set`. */
+    policySet: (scope: Scope): string =>
+      argv(scope, ['policy', 'set', '--global', '--policy', '<temp.yaml>', '--yes']),
+    policyDelete: (scope: Scope): string => argv(scope, ['policy', 'delete', '--global', '--yes']),
+  },
+
+  /** Sandbox file browse / transfer (`/api/sandboxes/:name/files…`). */
+  files: {
+    list: (name: string, path: string, scope: Scope): string =>
+      argv(scope, ['sandbox', 'exec', name, '--no-tty', '--', 'ls', '-1ap', path]),
+    /** The bridge receives the bytes into a private temp file first. */
+    upload: (name: string, path: string, fileName: string, scope: Scope): string =>
+      argv(scope, ['sandbox', 'upload', name, `<tmp>/${fileName}`, path, '--no-git-ignore']),
+    download: (name: string, path: string, scope: Scope): string =>
+      argv(scope, ['sandbox', 'download', name, path, '<tmpdir>']),
+  },
+
+  /** Workspace secrets (`/api/secrets…`); values never appear in a command line. */
+  secrets: {
+    list: (scope: Scope): string => argv(scope, ['secret', 'list', '-o', 'json', '--page-size', '200']),
+    get: (name: string, scope: Scope): string => argv(scope, ['secret', 'get', name, '-o', 'json']),
+    remove: (name: string, scope: Scope): string => argv(scope, ['secret', 'delete', name]),
+    /** Mirror of `writeSecret()`: source flags, then endpoints/description/labels. */
+    write: (name: string, b: SecretBody, scope: Scope, creating: boolean): string => {
+      const source: Token[] =
+        b.source === 'env'
+          ? ['--value-env', b.valueEnv || '<ENVVAR>']
+          : b.source === 'vault'
+            ? ['--vault-ref', b.vaultRef || 'vault://<mount>/<path>#<field>']
+            : b.source === 'value'
+              ? ['--value-file', '<temp>']
+              : [];
+      const meta: Token[] = [
+        ...(creating ? each('--allowed-endpoint', (b.allowedEndpoints ?? []).filter(Boolean)) : []),
+        ...(b.description !== undefined ? ['--description', b.description] : []),
+        ...kvFlags('--label', b.labels),
+      ];
+      return argv(scope, ['secret', creating ? 'create' : 'update', name, '-o', 'json', ...source, ...meta]);
+    },
+  },
+
   /**
    * Read commands behind explicit refresh / list controls. Kept separate from
    * the mutations so a page cannot accidentally hint a write with a read.
@@ -431,14 +498,17 @@ export const cliFor = {
     /** `GET /api/workspaces` */
     workspaceList: (scope: Scope): string => argv(scope, ['workspace', 'list', '-o', 'json']),
     /** `GET /api/profiles` */
-    profileList: (scope: Scope): string => argv(scope, ['profile', 'list', '-o', 'json']),
+    profileList: (scope: Scope, all = false): string =>
+      argv(scope, ['profile', 'list', '-o', 'json', ...(all ? ['--all-workspaces'] : [])]),
     /** `GET /api/providers` */
-    providerList: (scope: Scope): string => argv(scope, ['provider', 'list', '-o', 'json']),
+    providerList: (scope: Scope, all = false): string =>
+      argv(scope, ['provider', 'list', '-o', 'json', ...(all ? ['--all-workspaces'] : [])]),
     /** `GET /api/templates` */
-    templateList: (scope: Scope): string => argv(scope, ['sandbox', 'template', 'list', '-o', 'json']),
+    templateList: (scope: Scope, all = false): string =>
+      argv(scope, ['sandbox', 'template', 'list', '-o', 'json', ...(all ? ['--all-workspaces'] : [])]),
     /** `GET /api/services` — or the per-sandbox form used by the detail page. */
-    serviceList: (scope: Scope, sandbox?: string): string =>
-      argv(scope, ['service', 'list', ...(sandbox ? [sandbox] : []), '-o', 'json']),
+    serviceList: (scope: Scope, sandbox?: string, all = false): string =>
+      argv(scope, ['service', 'list', ...(sandbox ? [sandbox] : []), '-o', 'json', ...(all ? ['--all-workspaces'] : [])]),
     /** `GET /api/forwards` */
     forwardList: (scope: Scope): string => argv(scope, ['forward', 'list', '-o', 'json']),
     /** `GET /api/sandboxes/:name/rules` */

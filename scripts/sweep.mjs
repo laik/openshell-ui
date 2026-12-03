@@ -110,6 +110,25 @@ check('filesystem change visible', r.json?.sandbox?.policy?.filesystem_policy?.r
 r = await req('POST', `/api/sandboxes/${SB}/policy/update?${scope}`, { addEndpoints: ['x.com:443'], addAllow: ['x.com:443:GET:/**'] });
 check('policy validation rejects missing rule name', r.status === 400, r.text.slice(0, 160));
 
+// create-time policy (--policy): a second disposable sandbox born with a rule
+const SBP = 'ui-sweep-pol';
+await req('DELETE', `/api/sandboxes/${SBP}?${scope}`);
+const createPolicy = {
+  version: 1,
+  network_policies: {
+    sweep: { endpoints: [{ host: 'api.example.com', port: 443, protocol: 'rest', access: 'read-only', enforcement: 'enforce' }] },
+  },
+};
+r = await req('POST', `/api/sandboxes?${scope}`, { name: SBP, command: 'sleep 30000', detach: true, policy: yamlStringify(createPolicy) });
+check('sandbox create with policy', r.status === 200 && r.json?.name === SBP, r.text.slice(0, 160));
+for (let i = 0; i < 15; i++) {
+  r = await req('GET', `/api/sandboxes/${SBP}?${scope}`);
+  if (r.json?.sandbox?.policy?.network_policies?.sweep) break;
+  await new Promise((res) => setTimeout(res, 2000));
+}
+check('create-time policy applied', Boolean(r.json?.sandbox?.policy?.network_policies?.sweep), r.text.slice(0, 160));
+await req('DELETE', `/api/sandboxes/${SBP}?${scope}`);
+
 // approvals: enable proposals, trigger denial, approve/reject/clear/history
 r = await req('GET', `/api/settings/${SB}?${scope}`);
 check('settings get', r.status === 200 && String(r.json).includes('proposal_approval_mode'));
@@ -199,6 +218,77 @@ await new Promise((resolve) => {
   });
   ws.on('error', (e) => { clearTimeout(timer); check('terminal ws shell echo', false, String(e)); resolve(); });
 });
+
+// --- workspace CRUD + members ---
+await req('DELETE', `/api/workspaces/ui-sweep-ws?${scope}`);
+r = await req('POST', `/api/workspaces?${scope}`, { name: 'ui-sweep-ws' });
+check('workspace create', r.status === 200 && r.json?.name === 'ui-sweep-ws', r.text.slice(0, 160));
+r = await req('POST', `/api/workspaces/ui-sweep-ws/members?${scope}`, { subject: 'ui-sweep-sub', role: 'admin' });
+check('workspace member add', r.status === 200, r.text.slice(0, 160));
+r = await req('GET', `/api/workspaces/ui-sweep-ws/members?${scope}`);
+check('workspace member list', r.json?.members?.some((m) => m.subject === 'ui-sweep-sub' && m.role === 'admin'), r.text.slice(0, 160));
+r = await req('DELETE', `/api/workspaces/ui-sweep-ws/members/ui-sweep-sub?${scope}`);
+check('workspace member remove', r.status === 200, r.text.slice(0, 160));
+r = await req('DELETE', `/api/workspaces/ui-sweep-ws?${scope}`);
+check('workspace delete', r.status === 200, r.text.slice(0, 160));
+r = await req('POST', `/api/workspaces?${scope}`, { name: 'Bad_Name' });
+check('workspace name validation', r.status === 400, r.text.slice(0, 160));
+
+// --- gateway-global settings ---
+r = await req('GET', `/api/global/settings?${scope}`);
+check('global settings get', r.status === 200 && r.json?.scope === 'global', r.text.slice(0, 160));
+r = await req('POST', `/api/global/settings?${scope}`, { key: 'ocsf_json_enabled', value: 'true' });
+check('global settings set', r.status === 200, r.text.slice(0, 160));
+r = await req('DELETE', `/api/global/settings/ocsf_json_enabled?${scope}`);
+check('global settings delete', r.status === 200, r.text.slice(0, 160));
+
+// --- gateway-global policy lock ---
+r = await req('POST', `/api/global/policy?${scope}`, { yaml: 'version: 1\n' });
+check('global policy set', r.status === 200, r.text.slice(0, 160));
+r = await req('GET', `/api/global/policy?${scope}`);
+check('global policy get', r.json?.status === 'loaded', r.text.slice(0, 160));
+r = await req('GET', `/api/global/policy/history?${scope}`);
+check('global policy history', Array.isArray(r.json?.revisions) && r.json.revisions.length > 0, r.text.slice(0, 160));
+r = await req('DELETE', `/api/global/policy?${scope}`);
+check('global policy unlock', r.status === 200, r.text.slice(0, 160));
+
+// --- sandbox files (SB is running again after run auto-start) ---
+r = await req('GET', `/api/sandboxes/${SB}/files?${scope}&path=/sandbox`);
+check('files list', r.status === 200 && Array.isArray(r.json?.entries), r.text.slice(0, 160));
+let up = await fetch(`${B}/api/sandboxes/${SB}/files/upload?${scope}&path=/sandbox&filename=sweep.txt`, { method: 'POST', body: 'sweep_file_ok' });
+check('file upload', up.status === 200, (await up.text()).slice(0, 160));
+let dl = await fetch(`${B}/api/sandboxes/${SB}/files/download?${scope}&path=/sandbox/sweep.txt`);
+check('file download roundtrip', dl.status === 200 && (await dl.text()) === 'sweep_file_ok', `status ${dl.status}`);
+r = await req('GET', `/api/sandboxes/${SB}/files?${scope}&path=/etc;rm`);
+check('file path validation', r.status === 400, r.text.slice(0, 160));
+
+// --- workspace secrets (branch gateways implement the RPC; older ones do not) ---
+r = await req('GET', `/api/secrets?${scope}`);
+const secretsSupported = r.status === 200 && Array.isArray(r.json?.secrets);
+check('secrets list (or gateway unsupported)', secretsSupported || /not implemented|not supported/.test(r.text), r.text.slice(0, 160));
+r = await req('POST', `/api/secrets?${scope}`, { name: 'BadName', source: 'value', value: 'x' });
+check('secret name validation', r.status === 400, r.text.slice(0, 160));
+r = await req('POST', `/api/secrets?${scope}`, { name: 'ui-bad-ref', source: 'vault', vaultRef: 'https://evil.example.com' });
+check('secret vault-ref validation', r.status === 400, r.text.slice(0, 160));
+if (secretsSupported) {
+  await req('DELETE', `/api/secrets/ui-sweep-sec?${scope}`);
+  r = await req('POST', `/api/secrets?${scope}`, { name: 'ui-sweep-sec', source: 'value', value: 'sweep-secret-value', description: 'sweep', allowedEndpoints: ['https://api.example.com/token'] });
+  check('secret create (value)', r.status === 200 && r.json?.name === 'ui-sweep-sec', r.text.slice(0, 160));
+  r = await req('GET', `/api/secrets/ui-sweep-sec?${scope}`);
+  check('secret get (no value)', r.status === 200 && r.json?.name === 'ui-sweep-sec' && !JSON.stringify(r.json).includes('sweep-secret-value'), r.text.slice(0, 160));
+  r = await req('POST', `/api/secrets/ui-sweep-sec/update?${scope}`, { source: 'vault', vaultRef: 'vault://secret/sweep/path#field', description: 'now a vault ref' });
+  check('secret update to vault-ref', r.status === 200 && r.json?.description === 'now a vault ref', r.text.slice(0, 160));
+  r = await req('DELETE', `/api/secrets/ui-sweep-sec?${scope}`);
+  check('secret delete', r.status === 200, r.text.slice(0, 160));
+}
+
+// --- cross-workspace lists + compatibility ---
+r = await req('GET', `/api/sandboxes?${scope}&all=1`);
+check('sandboxes all-workspaces', r.status === 200 && Array.isArray(r.json?.sandboxes), r.text.slice(0, 160));
+r = await req('GET', `/api/services?${scope}&all=1`);
+check('services all-workspaces', r.status === 200, r.text.slice(0, 160));
+r = await req('GET', `/api/context?${scope}`);
+check('gateway compat field', r.json?.compat?.console_line === '0.1' && typeof r.json.compat.supported === 'boolean', r.text.slice(0, 160));
 
 r = await req('DELETE', `/api/sandboxes/${SB}?${scope}`);
 check('sandbox delete', r.status === 200, r.text.slice(0, 160));

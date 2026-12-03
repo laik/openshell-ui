@@ -236,6 +236,36 @@ client TLS Secret as described in §2b:
 | `deploy/k8s/ingress.example.yaml` | optional Ingress (not in the kustomization) |
 | `deploy/entrypoint.sh` | stages the client cert, registers the gateway, starts the bridge |
 
+### 3a. A gateway that has TLS switched off
+
+`values.server.disableTls: true` is common in dev/POC clusters. There is then no
+handshake to make, so the console must register the gateway as plaintext: use an
+`http://` endpoint and keep the client-certificate volume **away** — if certs are
+staged the CLI negotiates mTLS against a server that will never answer.
+
+`deploy/k8s/examples/plaintext-gateway/` is that variant of the base manifest
+(image override + `http://` endpoint + the mTLS volume removed):
+
+```bash
+kubectl -n <gateway-ns> create secret generic openshell-console-auth \
+  --from-literal=operator-token="$(openssl rand -hex 24)" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl apply -k deploy/k8s/examples/plaintext-gateway \
+  --load-restrictor=LoadRestrictionsNone   # the overlay reuses the parent base
+```
+
+Two patch gotchas, both hit for real: in a strategic-merge patch the merge key for
+`env` and `volumes` entries is `name`, but for `volumeMounts` it is `mountPath` —
+deleting by `name` there silently empties the whole list, and the pod then dies on
+`mkdir /config` because `/config` fell back to the read-only rootfs. Verify with
+`kubectl kustomize … | grep -A6 volumeMounts` before applying.
+
+The Service name is release-derived, not the chart default: a release installed with
+`fullnameOverride: openshell` gives `openshell.<ns>.svc.cluster.local:8080`, while a
+plain release named `p3` gives `p3-openshell.<ns>.svc…`. Read it from
+`kubectl get svc -n <ns>` rather than guessing.
+
 The snippet below is the same workload with **console-side TLS and OIDC added** — use it as
 the upgrade path once the token-based deployment works:
 
@@ -326,4 +356,22 @@ curl -s -X POST https://console…/api/auth/local \
 curl -s --cacert ca.crt --cert operator.crt --key operator.key \
   https://console…/api/auth/me                    # → user = cert CN, admin
 # human: welcome page → Entra device code (MFA per tenant policy)
+
 ```
+
+Before exposing anything, prove the pod is wired to the gateway — the entrypoint
+prints the same proof at startup:
+
+```bash
+kubectl logs deploy/openshell-console -n <gateway-ns> | head    # "gateway '…' reachable"
+kubectl exec -n <gateway-ns> deploy/openshell-console -- sh -c \
+  'timeout 15 openshell sandbox list'                           # the in-pod CLI session
+kubectl -n <gateway-ns> port-forward svc/openshell-console 18082:80 &
+curl -s http://127.0.0.1:18082/api/auth/config                 # → mode=local
+```
+
+`--address 0.0.0.0` on the port-forward is what makes it reachable from outside the
+node (the browser on your laptop, not just `curl` on the control machine). A
+NodePort does **not** substitute for it on kind: the cluster only publishes the
+ports in its `extraPortMappings`, so `svc` type `NodePort` is reachable from inside
+the cluster network and nowhere else. On a real cluster either works.

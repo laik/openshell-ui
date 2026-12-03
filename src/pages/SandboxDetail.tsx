@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Breadcrumbs,
@@ -39,6 +39,9 @@ import TerminalRoundedIcon from '@mui/icons-material/TerminalRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import PlayCircleRoundedIcon from '@mui/icons-material/PlayCircleRounded';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+import FolderRoundedIcon from '@mui/icons-material/FolderRounded';
+import InsertDriveFileRoundedIcon from '@mui/icons-material/InsertDriveFileRounded';
+import UploadFileRoundedIcon from '@mui/icons-material/UploadFileRounded';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import PlaylistAddRoundedIcon from '@mui/icons-material/PlaylistAddRounded';
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -75,6 +78,7 @@ const TABS = [
   { id: 'exec', label: 'exec' },
   { id: 'terminal', label: 'terminal' },
   { id: 'logs', label: 'logs' },
+  { id: 'files', label: 'files' },
   { id: 'policy', label: 'policy' },
   { id: 'network', label: 'network' },
   { id: 'raw', label: 'raw' },
@@ -91,23 +95,30 @@ export default function SandboxDetail() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const now = useNow(1000);
 
-  const state = useAsync(() => api.sandbox(name, scope), {
-    deps: [name, scope.gateway, scope.workspace],
+  // ?ws= lets the all-workspaces list open a sandbox outside the header scope.
+  const wsOverride = params.get('ws');
+  const readScope = wsOverride ? { ...scope, workspace: wsOverride } : scope;
+  const state = useAsync(() => api.sandbox(name, readScope), {
+    deps: [name, readScope.gateway, readScope.workspace],
     intervalMs: 4000,
   });
   const sandbox = state.data?.sandbox as Sandbox | undefined;
   const acts = sandbox ? allowedActions(sandbox) : null;
+  // Sandbox-scoped calls must target the sandbox's own workspace: browsing with
+  // no workspace selected leaves scope.workspace empty, and connect / exec /
+  // logs would otherwise hit the CLI's default workspace and miss this sandbox.
+  const sbScope = sandbox ? { ...scope, workspace: sandbox.workspace } : scope;
 
   const act = async (action: 'start' | 'stop' | 'suspend' | 'resume' | 'delete') => {
     if (!sandbox) return;
     setPending(action);
     try {
       if (action === 'delete') {
-        await api.deleteSandbox(sandbox.name, scope);
+        await api.deleteSandbox(sandbox.name, sbScope);
         toast(`deleted ${sandbox.name}`);
         navigate('/sandboxes');
       } else {
-        const res = await api.sandboxAction(sandbox.name, action, scope);
+        const res = await api.sandboxAction(sandbox.name, action, sbScope);
         toast(`${action} · ${sandbox.name}`, { detail: res.output?.trim().split('\n')[0] });
         state.reload();
       }
@@ -196,39 +207,39 @@ export default function SandboxDetail() {
               </Button>
             ) : null}
             {acts?.start ? (
-              <HintTip title="start (preserves the workspace)" command={cliFor.sandbox.action(sandbox.name, 'start', scope)}>
+              <HintTip title="start (preserves the workspace)" command={cliFor.sandbox.action(sandbox.name, 'start', sbScope)}>
                 <Button startIcon={<PlayArrowRoundedIcon />} onClick={() => act('start')} disabled={pending === 'start'}>
                   start
                 </Button>
               </HintTip>
             ) : null}
             {acts?.resume ? (
-              <HintTip title="resume from memory state" command={cliFor.sandbox.action(sandbox.name, 'resume', scope)}>
+              <HintTip title="resume from memory state" command={cliFor.sandbox.action(sandbox.name, 'resume', sbScope)}>
                 <Button startIcon={<BoltRoundedIcon />} onClick={() => act('resume')} disabled={pending === 'resume'}>
                   resume
                 </Button>
               </HintTip>
             ) : null}
             {acts?.suspend ? (
-              <HintTip title="suspend (retain memory)" command={cliFor.sandbox.action(sandbox.name, 'suspend', scope)}>
+              <HintTip title="suspend (retain memory)" command={cliFor.sandbox.action(sandbox.name, 'suspend', sbScope)}>
                 <Button startIcon={<PauseRoundedIcon />} onClick={() => act('suspend')} disabled={pending === 'suspend'}>
                   suspend
                 </Button>
               </HintTip>
             ) : null}
             {acts?.stop ? (
-              <HintTip title="stop (preserve workspace)" command={cliFor.sandbox.action(sandbox.name, 'stop', scope)}>
+              <HintTip title="stop (preserve workspace)" command={cliFor.sandbox.action(sandbox.name, 'stop', sbScope)}>
                 <Button startIcon={<StopRoundedIcon />} onClick={() => act('stop')} disabled={pending === 'stop'}>
                   stop
                 </Button>
               </HintTip>
             ) : null}
-            <HintTip title="re-read this sandbox" command={cliFor.sandbox.get(sandbox.name, scope)}>
+            <HintTip title="re-read this sandbox" command={cliFor.sandbox.get(sandbox.name, sbScope)}>
               <IconButton onClick={state.reload} sx={{ border: '1px solid', borderColor: 'divider' }}>
                 <RefreshRoundedIcon />
               </IconButton>
             </HintTip>
-            <HintTip title="delete this sandbox" command={cliFor.sandbox.remove(sandbox.name, scope)}>
+            <HintTip title="delete this sandbox" command={cliFor.sandbox.remove(sandbox.name, sbScope)}>
               <Button color="error" startIcon={<DeleteOutlineRoundedIcon />} onClick={() => setConfirmDelete(true)}>
                 delete
               </Button>
@@ -263,24 +274,25 @@ export default function SandboxDetail() {
 
         <Box sx={{ p: { xs: 1.75, md: 2.5 } }}>
           {tab === 'overview' ? (
-            <OverviewTab sandbox={sandbox} ageSeconds={ageSeconds} now={now} scope={scope} toast={toast} />
+            <OverviewTab sandbox={sandbox} ageSeconds={ageSeconds} now={now} scope={sbScope} toast={toast} />
           ) : null}
-          {tab === 'exec' ? <ExecTab name={sandbox.name} scope={scope} toast={toast} /> : null}
+          {tab === 'exec' ? <ExecTab name={sandbox.name} scope={sbScope} toast={toast} /> : null}
           {tab === 'terminal' ? (
-            <TerminalPanel name={sandbox.name} phase={sandbox.phase} scope={scope} />
+            <TerminalPanel name={sandbox.name} phase={sandbox.phase} scope={sbScope} />
           ) : null}
-          {tab === 'logs' ? <LogsTab name={sandbox.name} scope={scope} /> : null}
+          {tab === 'logs' ? <LogsTab name={sandbox.name} scope={sbScope} /> : null}
+          {tab === 'files' ? <FilesTab name={sandbox.name} scope={sbScope} toast={toast} /> : null}
           {tab === 'policy' ? (
             <PolicyTab
               name={sandbox.name}
               sandbox={sandbox}
-              scope={scope}
+              scope={sbScope}
               toast={toast}
               onChanged={() => state.reload()}
             />
           ) : null}
           {tab === 'network' ? (
-            <NetworkTab name={sandbox.name} scope={scope} services={state.data?.services?.services ?? []} toast={toast} />
+            <NetworkTab name={sandbox.name} scope={sbScope} services={state.data?.services?.services ?? []} toast={toast} />
           ) : null}
           {tab === 'raw' ? (
             <Stack spacing={2}>
@@ -318,7 +330,7 @@ export default function SandboxDetail() {
         body="The sandbox and its workspace are removed."
         confirmLabel="delete"
         danger
-        command={cliFor.sandbox.remove(sandbox.name, scope)}
+        command={cliFor.sandbox.remove(sandbox.name, sbScope)}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => {
           setConfirmDelete(false);
@@ -979,6 +991,153 @@ function LogsTab({ name, scope }: { name: string; scope: { gateway?: string; wor
 }
 
 // ------------------------------------------------------------------ policy ---
+
+function FilesTab({
+  name,
+  scope,
+  toast,
+}: {
+  name: string;
+  scope: { gateway?: string; workspace?: string };
+  toast: (t: string, o?: { kind?: 'ok' | 'err' | 'info'; detail?: string }) => void;
+}) {
+  // The sandbox user's workspace root; the CLI restricts downloads to it.
+  const ROOT = '/sandbox';
+  const [path, setPath] = useState(ROOT);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const files = useAsync(() => api.files(name, path, scope), {
+    deps: [name, path, scope.gateway, scope.workspace],
+  });
+
+  const join = (n: string) => `${path.replace(/\/$/, '')}/${n}`;
+  const parent = path === ROOT ? ROOT : path.replace(/\/[^/]+\/?$/, '') || ROOT;
+  const segments = path.slice(ROOT.length).split('/').filter(Boolean);
+
+  const upload = async (file: File) => {
+    setUploading(true);
+    try {
+      await api.uploadFile(name, path, file, scope);
+      toast(`uploaded · ${file.name}`, { detail: `→ ${path}` });
+      files.reload();
+    } catch (err) {
+      toast('upload failed', { kind: 'err', detail: (err as Error).message });
+    }
+    setUploading(false);
+  };
+
+  return (
+    <Stack spacing={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <Breadcrumbs sx={{ fontSize: 13 }}>
+          <Link component="button" underline="hover" onClick={() => setPath(ROOT)} sx={{ fontFamily: MONO }}>
+            /sandbox
+          </Link>
+          {segments.map((seg, i) => (
+            <Link
+              key={i}
+              component="button"
+              underline="hover"
+              onClick={() => setPath(ROOT + '/' + segments.slice(0, i + 1).join('/'))}
+              sx={{ fontFamily: MONO }}
+            >
+              {seg}
+            </Link>
+          ))}
+        </Breadcrumbs>
+        <Box sx={{ flex: 1 }} />
+        <input
+          ref={fileRef}
+          type="file"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void upload(f);
+            e.target.value = '';
+          }}
+        />
+        <HintTip title="upload a file into this directory" command={cliFor.files.upload(name, path, '<file>', scope)}>
+          <Button
+            size="small"
+            variant="contained"
+            startIcon={<UploadFileRoundedIcon />}
+            disabled={uploading}
+            onClick={() => fileRef.current?.click()}
+          >
+            {uploading ? 'uploading…' : 'upload'}
+          </Button>
+        </HintTip>
+        <IconButton size="small" onClick={files.reload}>
+          <RefreshRoundedIcon fontSize="small" />
+        </IconButton>
+      </Stack>
+
+      {files.loading ? <LoadingBlock rows={4} /> : null}
+      {files.error ? <ErrorNote message={files.error} onRetry={files.reload} hint={cliFor.files.list(name, path, scope)} /> : null}
+
+      {files.data ? (
+        <Table size="small">
+          <TableBody>
+            {path !== ROOT ? (
+              <TableRow hover>
+                <TableCell>
+                  <Link component="button" underline="hover" onClick={() => setPath(parent)} sx={{ fontFamily: MONO }}>
+                    <FolderRoundedIcon sx={{ fontSize: 16, mr: 1, verticalAlign: 'text-bottom' }} />
+                    ..
+                  </Link>
+                </TableCell>
+                <TableCell align="right" />
+              </TableRow>
+            ) : null}
+            {files.data.entries.map((e) => (
+              <TableRow key={e.name} hover>
+                <TableCell>
+                  {e.dir ? (
+                    <Link component="button" underline="hover" onClick={() => setPath(join(e.name))} sx={{ fontFamily: MONO }}>
+                      <FolderRoundedIcon sx={{ fontSize: 16, mr: 1, verticalAlign: 'text-bottom', color: 'primary.main' }} />
+                      {e.name}/
+                    </Link>
+                  ) : (
+                    <Mono sx={{ fontSize: 12.5 }}>
+                      <InsertDriveFileRoundedIcon sx={{ fontSize: 16, mr: 1, verticalAlign: 'text-bottom', color: 'text.secondary' }} />
+                      {e.name}
+                    </Mono>
+                  )}
+                </TableCell>
+                <TableCell align="right">
+                  {e.dir ? null : (
+                    <HintTip title="download this file" command={cliFor.files.download(name, join(e.name), scope)}>
+                      <IconButton
+                        size="small"
+                        href={api.downloadUrl(name, join(e.name), scope)}
+                        download={e.name}
+                      >
+                        <DownloadRoundedIcon fontSize="small" />
+                      </IconButton>
+                    </HintTip>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+            {files.data.entries.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={2}>
+                  <Mono dim sx={{ fontSize: 12 }}>empty directory</Mono>
+                </TableCell>
+              </TableRow>
+            ) : null}
+          </TableBody>
+        </Table>
+      ) : null}
+
+      <CodeBlock value={cliFor.files.list(name, path, scope)} maxHeight={80} title="openshell command" />
+      <Typography sx={{ fontSize: 11.5, color: 'text.secondary', lineHeight: 1.6 }}>
+        Browse runs <Mono>ls</Mono> through exec; transfers use the CLI's binary-safe upload/download.
+        Paths with spaces or shell metacharacters are rejected by the bridge.
+      </Typography>
+    </Stack>
+  );
+}
 
 function PolicyTab({
   name,
