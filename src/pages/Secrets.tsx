@@ -156,7 +156,12 @@ export default function Secrets() {
     (draft.source === 'value' && draft.value.length > 0) ||
     (draft.source === 'env' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(draft.valueEnv.trim())) ||
     (draft.source === 'vault' && /^vault:\/\/[A-Za-z0-9_-]+\/[A-Za-z0-9_./-]+(\?kv=[12])?#[A-Za-z0-9_.-]+$/.test(draft.vaultRef.trim()));
-  const canSubmit = Boolean(draft) && nameValid && sourceValid && !busy;
+  const endpointsValid = (draft?.endpoints ?? '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .every((u) => /^https?:\/\/[^\s]+$/.test(u));
+  const canSubmit = Boolean(draft) && nameValid && sourceValid && endpointsValid && !busy;
 
   const rows = state.data?.secrets ?? [];
 
@@ -340,9 +345,10 @@ export default function Secrets() {
                 value={draft.endpoints}
                 onChange={(e) => setDraft({ ...draft, endpoints: e.target.value })}
                 disabled={!creating}
+                error={creating && !endpointsValid}
                 helperText={
                   creating
-                    ? 'where provider refresh may send the value; omit for a reveal-only secret. Fixed after creation.'
+                    ? 'full https:// URLs where provider refresh may send the value (http:// only for loopback). Leave empty for a reveal-only secret. Fixed after creation.'
                     : 'the endpoint allowlist cannot be changed after creation'
                 }
                 fullWidth

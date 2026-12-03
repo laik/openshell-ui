@@ -782,7 +782,9 @@ function secretMetaArgs(b: SecretBody, creating: boolean): string[] {
     for (const e of b.allowedEndpoints ?? []) {
       const url = String(e).trim();
       if (!url) continue;
-      if (!/^https?:\/\/[^\s]+$/.test(url)) throw new Error(`invalid allowed endpoint: ${url}`);
+      if (!/^https?:\/\/[^\s]+$/.test(url)) {
+        throw new Error(`invalid allowed endpoint "${url}" — expected a full URL like https://provider.example.com/oauth/token (leave the field empty for a reveal-only secret)`);
+      }
       args.push('--allowed-endpoint', url);
     }
   }
