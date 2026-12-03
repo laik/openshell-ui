@@ -76,6 +76,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(`unexpected response: ${text.slice(0, 240)}`);
   }
   if (!res.ok) {
+    // Sessions live in bridge memory: a restart invalidates every cookie.
+    // Land on the sign-in page instead of surfacing a confusing 401 toast.
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      window.location.hash = '#/welcome';
+    }
     const p = payload as { error?: string; args?: string[] | null; exit_code?: number | null };
     throw new ApiError(p?.error ?? `request failed (${res.status})`, p?.args ?? null, p?.exit_code ?? null);
   }
