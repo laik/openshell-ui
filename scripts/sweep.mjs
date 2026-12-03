@@ -202,21 +202,25 @@ check('sandbox resume (or driver unsupported)', r.status === 200 || /does not su
 await new Promise((resolve) => {
   const ws = new WebSocket(`${B.replace(/^http/, 'ws')}/api/terminal?name=${SB}&mode=shell&cols=100&rows=30&${scope}`);
   let got = '';
-  const timer = setTimeout(() => { check('terminal ws shell echo', got.includes('ws_sweep_ok'), got.slice(0, 120)); ws.close(); resolve(); }, 12000);
-  ws.on('open', () => setTimeout(() => ws.send(JSON.stringify({ type: 'input', data: 'echo ws_sweep_ok\n' })), 1200));
+  // Multi-byte marker: a per-chunk toString('utf8') would sever CJK/emoji at
+  // chunk boundaries and emit U+FFFD instead of the marker.
+  const UNI = '你好世界❯€🚀';
+  const done = () => got.split('ws_sweep_ok').length > 2 && got.includes(UNI);
+  const timer = setTimeout(() => { check('terminal ws shell echo + unicode', done(), got.slice(0, 160)); ws.close(); resolve(); }, 12000);
+  ws.on('open', () => setTimeout(() => ws.send(JSON.stringify({ type: 'input', data: `echo ws_sweep_ok\necho ${UNI}\n` })), 1200));
   ws.on('message', (d) => {
     try {
       const m = JSON.parse(String(d));
       if (m.type === 'data') got += m.data;
-      if (got.includes('ws_sweep_ok') && got.split('ws_sweep_ok').length > 2) {
+      if (done()) {
         clearTimeout(timer);
-        check('terminal ws shell echo', true);
+        check('terminal ws shell echo + unicode', true);
         ws.close();
         resolve();
       }
     } catch {}
   });
-  ws.on('error', (e) => { clearTimeout(timer); check('terminal ws shell echo', false, String(e)); resolve(); });
+  ws.on('error', (e) => { clearTimeout(timer); check('terminal ws shell echo + unicode', false, String(e)); resolve(); });
 });
 
 // --- workspace CRUD + members ---

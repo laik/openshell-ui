@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { BIN, CliError, cleanError, runCli, runJson, stripAnsi, tokenize } from './cli.ts';
 import { parseLogs } from './logparse.ts';
@@ -1743,8 +1744,9 @@ wss.on('connection', async (ws: WebSocket, req) => {
       const requested = (url.searchParams.get('shell') ?? '').trim();
       const shell =
         /^\/(?:[\w.+-]+\/)*[\w.+-]+$/.test(requested) ? requested : await resolveSandboxShell(name, scope);
-      // The sandbox's own shell, never a hardcoded bash.
-      argv = ['sandbox', 'exec', name, '--tty', '--', shell, '-l'];
+      // The sandbox's own shell, never a hardcoded bash. C.UTF-8 makes readline
+      // echo multi-byte input as characters instead of \NNN octal escapes.
+      argv = ['sandbox', 'exec', name, '--tty', '--env', 'LANG=C.UTF-8', '--env', 'LC_ALL=C.UTF-8', '--', shell, '-l'];
     }
   } catch (err) {
     write({ type: 'error', message: String((err as Error).message) });
@@ -1771,10 +1773,16 @@ wss.on('connection', async (ws: WebSocket, req) => {
     return;
   }
 
-  child.stdout.on('data', (d: Buffer) => write({ type: 'data', data: d.toString('utf8') }));
-  child.stderr.on('data', (d: Buffer) => write({ type: 'data', data: d.toString('utf8') }));
+  // Chunks can split multi-byte UTF-8 (CJK, emoji, prompt glyphs); a raw
+  // toString('utf8') per chunk would emit U+FFFD for the severed halves.
+  const outDecoder = new StringDecoder('utf8');
+  const errDecoder = new StringDecoder('utf8');
+  child.stdout.on('data', (d: Buffer) => write({ type: 'data', data: outDecoder.write(d) }));
+  child.stderr.on('data', (d: Buffer) => write({ type: 'data', data: errDecoder.write(d) }));
   child.on('error', (err) => write({ type: 'error', message: String(err.message) }));
   child.on('close', (code, signal) => {
+    const tail = outDecoder.end() + errDecoder.end();
+    if (tail) write({ type: 'data', data: tail });
     write({
       type: 'exit',
       code,
