@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# What changes for a plaintext (disableTls) gateway: the endpoint becomes an
+# http:// cluster-DNS name and the client-certificate plumbing disappears, so
+# the entrypoint registers the gateway without `--local`/mTLS instead of
+# silently negotiating a handshake the server will never answer.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openshell-console
+spec:
+  template:
+    spec:
+      containers:
+        - name: console
+          env:
+            # Gateway Service in THIS namespace (helm fullnameOverride: openshell).
+            - name: GATEWAY_NAME
+              value: vault-verify
+            - name: GATEWAY_ENDPOINT
+              value: http://openshell.vault-verify-gateway.svc.cluster.local:8080
+            # The gateway is reachable here, so a failed handshake should stop
+            # the pod rather than serve a console that only shows errors.
+            - name: REQUIRE_GATEWAY
+              value: "1"
+            - $patch: delete
+              name: GATEWAY_TLS_DIR
+          volumeMounts:
+            # Note the merge key: for volumeMounts it is `mountPath`, not `name`.
+            - $patch: delete
+              mountPath: /secrets/gateway-mtls
+      volumes:
+        - $patch: delete
+          name: gateway-mtls

@@ -51,6 +51,8 @@ RUN set -eux; \
     chmod 0755 /cli/openshell
 
 FROM node:22-alpine
+# openssh-client: `sandbox upload/download` and remote shells exec `ssh`.
+RUN apk add --no-cache openssh-client
 RUN addgroup -S console && adduser -S console -G console
 WORKDIR /app
 ENV NODE_ENV=production \

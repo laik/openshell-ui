@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Overlay for a gateway that runs with `server.disableTls = true` — the case in
+# the kind POC on 192.168.5.190, where the gateway release `vault-verify` lives
+# in the `vault-verify-gateway` namespace as StatefulSet/Service `openshell`.
+#
+#   # the sign-in token, never stored in git
+#   kubectl -n vault-verify-gateway create secret generic openshell-console-auth \
+#     --from-literal=operator-token="$(openssl rand -hex 24)" \
+#     --dry-run=client -o yaml | kubectl apply -f -
+#
+#   kubectl apply -k deploy/k8s/examples/plaintext-gateway \
+#     --load-restrictor=LoadRestrictionsNone
+#
+# (The flag is needed only because this overlay reuses the parent base.)
+#
+# The image must exist on the kind nodes: `kind load docker-image <image> --name <cluster>`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: vault-verify-gateway
+
+# Base Deployment only — the operator token Secret is created out-of-band above.
+resources:
+  - ../../deployment.yaml
+
+patches:
+  - path: patch.yaml
+
+images:
+  - name: openshell-console
+    newName: laiks/openshell-ui
+    newTag: "v1"
