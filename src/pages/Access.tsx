@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Box,
   Button,
@@ -30,6 +30,7 @@ import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
+import BadgeRoundedIcon from '@mui/icons-material/BadgeRounded';
 import { useNavigate } from 'react-router-dom';
 
 import { api, type Scope } from '../api/client';
@@ -61,6 +62,40 @@ export default function Access() {
 
   const whoami = ctx.data?.whoami;
   const status = ctx.data?.status;
+
+  // My membership per workspace: the member list is admin-readable, so a plain
+  // user still learns their own role. Subject falls back to the console session
+  // until the gateway principal is known.
+  const [myRoles, setMyRoles] = useState<Record<string, string>>({});
+  const wsList = workspaces.data?.workspaces ?? [];
+  useEffect(() => {
+    let live = true;
+    const subject = whoami?.subject;
+    if (!subject || wsList.length === 0) {
+      setMyRoles({});
+      return;
+    }
+    (async () => {
+      const roles: Record<string, string> = {};
+      await Promise.all(
+        wsList.map(async (w) => {
+          try {
+            const r = await api.workspaceMembers(w.name, scope);
+            const me = (r.members ?? []).find((m) => m.subject === subject);
+            if (me) roles[w.name] = me.role;
+          } catch {
+            /* not readable — the badge simply stays off */
+          }
+        }),
+      );
+      if (live) setMyRoles(roles);
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [whoami?.subject, wsList.map((w) => w.name).join(','), scope.gateway, scope.workspace]);
+
   const selected = ctx.data?.gateways?.find((g) => g.name === (gateway || ctx.data?.gateways?.find((x) => x.active)?.name));
 
   return (
@@ -223,6 +258,16 @@ export default function Access() {
                         <GroupsRoundedIcon sx={{ fontSize: 17, color: current ? 'primary.main' : 'text.secondary' }} />
                         <Mono sx={{ fontWeight: 640 }}>{w.name}</Mono>
                         <Chip label={w.status} size="small" variant="outlined" sx={{ fontFamily: MONO }} />
+                        {myRoles[w.name] ? (
+                          <Chip
+                            label={`you: ${myRoles[w.name]}`}
+                            size="small"
+                            color="primary"
+                            variant="outlined"
+                            icon={<BadgeRoundedIcon sx={{ fontSize: '13px !important' }} />}
+                            sx={{ fontFamily: MONO, fontSize: 10 }}
+                          />
+                        ) : null}
                         <Box sx={{ flex: 1 }} />
                         <Mono dim sx={{ fontSize: 10.5 }}>
                           {w.id.slice(0, 8)}
