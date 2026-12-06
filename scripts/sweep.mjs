@@ -178,6 +178,13 @@ r = await req('PATCH', `/api/providers/sweep-prov?${scope}`, { credentials: ['GI
 check('provider update', r.status === 200, r.text.slice(0, 160));
 r = await req('DELETE', `/api/providers/sweep-prov?${scope}`);
 check('provider delete', r.status === 200, r.text.slice(0, 160));
+// provider credential refresh: status parses, mutations validate input
+r = await req('GET', `/api/providers/sweep-prov/refresh?${scope}`);
+check('refresh status (empty or rows)', r.status === 200 && Array.isArray(r.json?.credentials), r.text.slice(0, 160));
+r = await req('POST', `/api/providers/sweep-prov/refresh/configure?${scope}`, { credentialKey: 'X', strategy: 'bogus' });
+check('refresh configure rejects bad strategy', r.status === 400, r.text.slice(0, 160));
+r = await req('POST', `/api/providers/sweep-prov/refresh/rotate?${scope}`, {});
+check('refresh rotate requires credential key', r.status === 400, r.text.slice(0, 160));
 r = await req('GET', `/api/profiles/${profileId}/export?${scope}&format=yaml`);
 const lintYaml = String(r.json).replace(/^id: .*$/m, 'id: sweep-prof');
 r = await req('POST', `/api/profiles/lint?${scope}`, { content: lintYaml });

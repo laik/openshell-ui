@@ -391,6 +391,22 @@ export interface ProviderConfig {
   [k: string]: unknown;
 }
 
+/** One credential's refresh state, parsed from `provider refresh status`. */
+export interface RefreshStatus {
+  provider: string;
+  credential_key: string;
+  strategy: string;
+  status: string;
+  recovery_action: string;
+  expires_at: string;
+  next_refresh: string;
+  last_refresh: string;
+  failure_code: string;
+  /** `KEY=secret` bindings, comma-joined; '-' when none. */
+  material_secrets: string;
+  last_error: string;
+}
+
 export interface ProviderList {
   providers: ProviderConfig[];
   next_page_token?: string;

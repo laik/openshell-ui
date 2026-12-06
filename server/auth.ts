@@ -997,6 +997,8 @@ export function isAdminOnly(method: string, pathname: string): boolean {
   // network page need them); mutations remain admin-only
   if (pathname === '/api/services' || pathname === '/api/forwards') return method !== 'GET';
   if (pathname === '/api/templates' || pathname === '/api/providers') return method !== 'GET';
+  // provider refresh: status reads follow the providers read rule, the rest are writes
+  if (/^\/api\/providers\/[^/]+\/refresh(\/|$)/.test(pathname)) return method !== 'GET';
   if (pathname === '/api/profiles/import') return true;
   // workspace membership and gateway-global settings/policy are platform-admin surface
   if (pathname.startsWith('/api/workspaces')) return method !== 'GET';

@@ -17,6 +17,7 @@ import type {
   PortForward,
   ProviderList,
   ProviderProfile,
+  RefreshStatus,
   RuleCollection,
   RuleHistoryCollection,
   RunResult,
@@ -286,6 +287,36 @@ export const api = {
 
   deleteProvider: (name: string, scope: Scope) =>
     del<string>(`/api/providers/${encodeURIComponent(name)}${scopeParams(scope)}`),
+
+  // --- provider credential refresh (gateway-managed rotation) ---
+  providerRefresh: (name: string, scope: Scope) =>
+    get<{ credentials: RefreshStatus[] }>(`/api/providers/${encodeURIComponent(name)}/refresh${scopeParams(scope)}`),
+
+  configureProviderRefresh: (
+    name: string,
+    body: {
+      credentialKey: string;
+      strategy: string;
+      material?: string[];
+      secretMaterialEnv?: string[];
+      secretMaterialKeys?: string[];
+      materialSecrets?: string[];
+      credentialExpiresAt?: string;
+    },
+    scope: Scope,
+  ) => post<string>(`/api/providers/${encodeURIComponent(name)}/refresh/configure${scopeParams(scope)}`, body),
+
+  rotateProviderCredential: (name: string, credentialKey: string, scope: Scope) =>
+    post<string>(`/api/providers/${encodeURIComponent(name)}/refresh/rotate${scopeParams(scope)}`, { credentialKey }),
+
+  inlineProviderSecrets: (name: string, credentialKey: string, scope: Scope) =>
+    post<string>(`/api/providers/${encodeURIComponent(name)}/refresh/inline-secrets${scopeParams(scope)}`, { credentialKey }),
+
+  deleteProviderRefresh: (name: string, credentialKey: string, scope: Scope) =>
+    request<string>(`/api/providers/${encodeURIComponent(name)}/refresh${scopeParams(scope)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ credentialKey }),
+    }),
 
   // --- network rule approvals ---
   allRules: (scope: Scope, status?: string) =>

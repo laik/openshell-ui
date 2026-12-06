@@ -421,6 +421,35 @@ export const cliFor = {
       ]),
     /** `DELETE /api/providers/:name` */
     remove: (name: string, scope: Scope): string => argv(scope, ['provider', 'delete', name]),
+    /** `GET /api/providers/:name/refresh` */
+    refreshStatus: (name: string, scope: Scope): string => argv(scope, ['provider', 'refresh', 'status', name]),
+    /** `POST /api/providers/:name/refresh/configure` */
+    refreshConfigure: (
+      name: string,
+      b: { credentialKey: string; strategy: string; material?: string[]; materialSecrets?: string[] },
+      scope: Scope,
+    ): string =>
+      argv(scope, [
+        'provider',
+        'refresh',
+        'configure',
+        name,
+        '--credential-key',
+        b.credentialKey,
+        '--strategy',
+        b.strategy,
+        ...each('--material', b.material),
+        ...each('--material-secret', b.materialSecrets),
+      ]),
+    /** `POST /api/providers/:name/refresh/rotate` */
+    refreshRotate: (name: string, credentialKey: string, scope: Scope): string =>
+      argv(scope, ['provider', 'refresh', 'rotate', name, '--credential-key', credentialKey]),
+    /** `POST /api/providers/:name/refresh/inline-secrets` */
+    refreshInlineSecrets: (name: string, credentialKey: string, scope: Scope): string =>
+      argv(scope, ['provider', 'refresh', 'inline-secrets', name, '--credential-key', credentialKey]),
+    /** `DELETE /api/providers/:name/refresh` */
+    refreshRemove: (name: string, credentialKey: string, scope: Scope): string =>
+      argv(scope, ['provider', 'refresh', 'delete', name, '--credential-key', credentialKey]),
   },
 
   /** Workspace CRUD + membership (`/api/workspaces…`). */

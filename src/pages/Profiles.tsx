@@ -13,6 +13,7 @@ import {
   FormControlLabel,
   Grid,
   IconButton,
+  MenuItem,
   Stack,
   Tab,
   Table,
@@ -35,13 +36,14 @@ import RuleRoundedIcon from '@mui/icons-material/RuleRounded';
 import LockRoundedIcon from '@mui/icons-material/LockRounded';
 import EditNoteRoundedIcon from '@mui/icons-material/EditNoteRounded';
 import LanRoundedIcon from '@mui/icons-material/LanRounded';
+import AutorenewRoundedIcon from '@mui/icons-material/AutorenewRounded';
 
-import { api } from '../api/client';
+import { api, type Scope } from '../api/client';
 import { cliFor } from '../lib/cli';
 import { useAsync } from '../hooks';
 import { useShell } from '../Shell';
 import { MONO } from '../theme';
-import type { ProfileCredential, ProfileEndpoint, ProviderConfig, ProviderProfile } from '../api/types';
+import type { ProfileCredential, ProfileEndpoint, ProviderConfig, ProviderProfile, RefreshStatus } from '../api/types';
 import {
   CodeBlock,
   CommandPreview,
@@ -62,6 +64,7 @@ export default function Profiles() {
   const [importOpen, setImportOpen] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [refreshFor, setRefreshFor] = useState<ProviderConfig | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [deletingProvider, setDeletingProvider] = useState<ProviderConfig | null>(null);
@@ -167,6 +170,7 @@ export default function Profiles() {
           loading={providers.loading}
           error={providers.error}
           onReload={providers.reload}
+          onRefresh={setRefreshFor}
           onCreate={() => setCreateOpen(true)}
           onEdit={setEditing}
           onDelete={setDeletingProvider}
@@ -213,6 +217,9 @@ export default function Profiles() {
         }}
       />
 
+      {refreshFor ? (
+        <RefreshDialog provider={refreshFor} scope={scope} onClose={() => setRefreshFor(null)} />
+      ) : null}
       <CreateProviderDialog
         open={createOpen}
         types={profileList.map((p) => String(p.id ?? p.name ?? '')).filter(Boolean)}
@@ -356,6 +363,7 @@ function ProviderPanel({
   onCreate,
   onEdit,
   onDelete,
+  onRefresh,
 }: {
   providers: ProviderConfig[];
   loading: boolean;
@@ -364,6 +372,7 @@ function ProviderPanel({
   onCreate: () => void;
   onEdit: (provider: ProviderConfig) => void;
   onDelete: (provider: ProviderConfig) => void;
+  onRefresh: (provider: ProviderConfig) => void;
 }) {
   const { scope } = useShell();
   return (
@@ -433,6 +442,11 @@ function ProviderPanel({
                 </TableCell>
                 <TableCell align="right">
                   <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'flex-end' }}>
+                    <HintTip title="credential refresh status and rotation" command={cliFor.providers.refreshStatus(provider.name, scope)}>
+                      <IconButton size="small" onClick={() => onRefresh(provider)}>
+                        <AutorenewRoundedIcon fontSize="small" />
+                      </IconButton>
+                    </HintTip>
                     <Button size="small" startIcon={<EditNoteRoundedIcon />} onClick={() => onEdit(provider)}>
                       update
                     </Button>
@@ -1126,6 +1140,247 @@ function EditProviderDialog({
           </Button>
         </HintTip>
       </DialogActions>
+    </Dialog>
+  );
+}
+
+const REFRESH_STRATEGIES = [
+  'oauth2_refresh_token',
+  'oauth2_client_credentials',
+  'google_service_account_jwt',
+  'aws_sts_assume_role',
+  'github_app_installation',
+] as const;
+
+/** Per-credential refresh status, rotation, and vault-backed material. */
+function RefreshDialog({ provider, scope, onClose }: { provider: ProviderConfig; scope: Scope; onClose: () => void }) {
+  const { toast } = useShell();
+  const status = useAsync(() => api.providerRefresh(provider.name, scope), { deps: [provider.name, scope.gateway] });
+  const [configureFor, setConfigureFor] = useState<string | null>(null);
+  const [credentialKey, setCredentialKey] = useState('');
+  const [strategy, setStrategy] = useState<string>(REFRESH_STRATEGIES[0]);
+  const [materialSecret, setMaterialSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [deleteFor, setDeleteFor] = useState<string | null>(null);
+
+  const rows = status.data?.credentials ?? [];
+  const key = credentialKey.trim();
+
+  const run = async (fn: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+      toast(`${done} · ${provider.name}`);
+      status.reload();
+      setConfigureFor(null);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle sx={{ fontSize: 16 }}>
+        credential refresh · <Mono>{provider.name}</Mono>
+      </DialogTitle>
+      <DialogContent>
+        <Stack spacing={2}>
+          {status.loading ? <LoadingBlock rows={2} /> : null}
+          {status.error ? <ErrorNote message={status.error} onRetry={status.reload} /> : null}
+          {!status.loading && !status.error && rows.length === 0 ? (
+            <Mono dim sx={{ fontSize: 12 }}>
+              no refresh configuration — credentials on this provider are static; configure a strategy below to let
+              the gateway mint and rotate them.
+            </Mono>
+          ) : null}
+          {rows.length > 0 ? (
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>credential</TableCell>
+                  <TableCell>strategy</TableCell>
+                  <TableCell>status</TableCell>
+                  <TableCell>expires</TableCell>
+                  <TableCell>secret material</TableCell>
+                  <TableCell align="right">actions</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {rows.map((r: RefreshStatus) => (
+                  <TableRow key={r.credential_key} hover>
+                    <TableCell>
+                      <Mono sx={{ fontSize: 12 }}>{r.credential_key}</Mono>
+                    </TableCell>
+                    <TableCell>
+                      <Chip size="small" label={r.strategy} variant="outlined" sx={{ fontFamily: MONO, fontSize: 10 }} />
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        size="small"
+                        label={r.status}
+                        variant="outlined"
+                        color={/refreshed|active|ok/i.test(r.status) ? 'success' : /fail|error/i.test(r.status) ? 'error' : 'default'}
+                        sx={{ fontFamily: MONO, fontSize: 10 }}
+                      />
+                      {r.last_error ? (
+                        <Typography sx={{ fontSize: 11, color: 'text.secondary', mt: 0.5 }} noWrap title={r.last_error}>
+                          {r.failure_code !== '-' ? `${r.failure_code}: ` : ''}
+                          {r.last_error}
+                        </Typography>
+                      ) : null}
+                    </TableCell>
+                    <TableCell>
+                      <Mono dim sx={{ fontSize: 11 }}>{r.expires_at === '-' ? '—' : r.expires_at}</Mono>
+                    </TableCell>
+                    <TableCell>
+                      <Mono dim sx={{ fontSize: 10.5 }}>{r.material_secrets === '-' ? '—' : r.material_secrets}</Mono>
+                    </TableCell>
+                    <TableCell align="right">
+                      <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'flex-end' }}>
+                        <HintTip
+                          title="record a gateway-owned rotation request"
+                          command={cliFor.providers.refreshRotate(provider.name, r.credential_key, scope)}
+                        >
+                          <Button
+                            size="small"
+                            disabled={busy}
+                            onClick={() => run(() => api.rotateProviderCredential(provider.name, r.credential_key, scope), 'rotation requested')}
+                          >
+                            rotate
+                          </Button>
+                        </HintTip>
+                        <HintTip
+                          title="copy referenced workspace secrets into provider-owned material (run before deleting a secret)"
+                          command={cliFor.providers.refreshInlineSecrets(provider.name, r.credential_key, scope)}
+                        >
+                          <Button
+                            size="small"
+                            disabled={busy || r.material_secrets === '-'}
+                            onClick={() => run(() => api.inlineProviderSecrets(provider.name, r.credential_key, scope), 'secrets inlined')}
+                          >
+                            inline
+                          </Button>
+                        </HintTip>
+                        <HintTip
+                          title="delete the refresh configuration (the credential stays, rotation stops)"
+                          command={cliFor.providers.refreshRemove(provider.name, r.credential_key, scope)}
+                        >
+                          <IconButton size="small" color="error" disabled={busy} onClick={() => setDeleteFor(r.credential_key)}>
+                            <DeleteOutlineRoundedIcon fontSize="small" />
+                          </IconButton>
+                        </HintTip>
+                      </Stack>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : null}
+
+          {configureFor === null ? (
+            <Button
+              size="small"
+              startIcon={<AddRoundedIcon />}
+              onClick={() => {
+                setCredentialKey((rows[0]?.credential_key ?? provider.credential_keys?.[0] ?? ''));
+                setConfigureFor('new');
+              }}
+            >
+              configure refresh
+            </Button>
+          ) : (
+            <Stack spacing={1.5} sx={{ border: '1px solid', borderColor: 'divider', p: 1.5 }}>
+              <SectionLabel>configure refresh</SectionLabel>
+              <Stack direction="row" spacing={1}>
+                <TextField
+                  label="credential key"
+                  size="small"
+                  value={credentialKey}
+                  onChange={(e) => setCredentialKey(e.target.value)}
+                  helperText={`e.g. ${(provider.credential_keys ?? [])[0] ?? 'ACCESS_TOKEN'}`}
+                  sx={{ flex: 1 }}
+                />
+                <TextField
+                  select
+                  label="strategy"
+                  size="small"
+                  value={strategy}
+                  onChange={(e) => setStrategy(e.target.value)}
+                  sx={{ minWidth: 260 }}
+                >
+                  {REFRESH_STRATEGIES.map((s) => (
+                    <MenuItem key={s} value={s} sx={{ fontFamily: MONO, fontSize: 12.5 }}>
+                      {s}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Stack>
+              <TextField
+                label="secret material (workspace secret)"
+                size="small"
+                value={materialSecret}
+                onChange={(e) => setMaterialSecret(e.target.value)}
+                helperText="KEY=SECRET — the gateway resolves SECRET from a workspace secret; Vault-backed secrets rotate without reconfiguration"
+                fullWidth
+              />
+              {error ? <ErrorNote message={error} /> : null}
+              <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+                <Button size="small" onClick={() => setConfigureFor(null)}>
+                  cancel
+                </Button>
+                <Button
+                  variant="contained"
+                  disabled={busy || !key || (materialSecret.trim() !== '' && !/^\S+=\S+$/.test(materialSecret.trim()))}
+                  onClick={() =>
+                    run(
+                      () =>
+                        api.configureProviderRefresh(
+                          provider.name,
+                          {
+                            credentialKey: key,
+                            strategy,
+                            ...(materialSecret.trim() ? { materialSecrets: [materialSecret.trim()] } : {}),
+                          },
+                          scope,
+                        ),
+                      'refresh configured',
+                    )
+                  }
+                >
+                  {busy ? 'saving…' : 'configure'}
+                </Button>
+              </Stack>
+            </Stack>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>close</Button>
+      </DialogActions>
+
+      <ConfirmDialog
+        open={Boolean(deleteFor)}
+        title={`delete refresh for ${deleteFor ?? ''}`}
+        body={
+          <Typography sx={{ fontSize: 13 }}>
+            Rotation stops for this credential. Inline the workspace secrets first if the provider should keep the
+            current grant.
+          </Typography>
+        }
+        confirmLabel="delete refresh"
+        danger
+        command={deleteFor ? cliFor.providers.refreshRemove(provider.name, deleteFor, scope) : undefined}
+        onCancel={() => setDeleteFor(null)}
+        onConfirm={async () => {
+          if (!deleteFor) return;
+          const key = deleteFor;
+          await run(() => api.deleteProviderRefresh(provider.name, key, scope), 'refresh deleted');
+          setDeleteFor(null);
+        }}
+      />
     </Dialog>
   );
 }

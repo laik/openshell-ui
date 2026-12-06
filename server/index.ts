@@ -1303,6 +1303,76 @@ const routes: Route[] = [
   route('DELETE', '/api/providers/:name', (m, _b, opts) =>
     runCli(['provider', 'delete', safeProviderName(m.name)], { ...opts, timeoutMs: 2 * 60_000 }),
   ),
+  // --- provider credential refresh (gateway-managed rotation) ---
+  // `refresh status` is a table-only CLI command; parse it into rows here.
+  route('GET', '/api/providers/:name/refresh', async (m, _b, opts) => {
+    const out = await runCli(['provider', 'refresh', 'status', safeProviderName(m.name)], opts);
+    const rows: Array<Record<string, string>> = [];
+    for (const line of stripAnsi(out).split('\n').map((l) => l.trim()).filter(Boolean)) {
+      if (line.startsWith('PROVIDER ')) continue; // header
+      if (line.startsWith('No refresh')) return { credentials: rows };
+      const c = line.split(/\s{2,}/);
+      if (c.length < 11) continue;
+      const [provider, credential_key, strategy, status, recovery_action, expires_at, next_refresh, last_refresh, failure_code, material_secrets, ...rest] = c;
+      rows.push({
+        provider,
+        credential_key,
+        strategy,
+        status,
+        recovery_action,
+        expires_at,
+        next_refresh,
+        last_refresh,
+        failure_code,
+        material_secrets,
+        last_error: rest.join('  ').trim(),
+      });
+    }
+    return { credentials: rows };
+  }),
+  route('POST', '/api/providers/:name/refresh/configure', (m, body, opts) => {
+    const b = (body ?? {}) as {
+      credentialKey?: string;
+      strategy?: string;
+      material?: string[];
+      secretMaterialEnv?: string[];
+      secretMaterialKeys?: string[];
+      materialSecrets?: string[];
+      credentialExpiresAt?: string;
+    };
+    if (!b.credentialKey) throw new Error('credential key is required');
+    if (!/^oauth2_refresh_token|oauth2_client_credentials|google_service_account_jwt|aws_sts_assume_role|github_app_installation$/.test(String(b.strategy ?? ''))) {
+      throw new Error(`invalid refresh strategy: ${JSON.stringify(b.strategy)}`);
+    }
+    const args = ['provider', 'refresh', 'configure', safeProviderName(m.name), '--credential-key', b.credentialKey, '--strategy', String(b.strategy)];
+    for (const kv of b.material ?? []) {
+      if (!kv.includes('=') || /\s/.test(kv)) throw new Error(`expected whitespace-free KEY=VALUE: ${JSON.stringify(kv)}`);
+      args.push('--material', kv);
+    }
+    for (const kv of b.materialSecrets ?? []) {
+      if (!kv.includes('=') || /\s/.test(kv)) throw new Error(`expected whitespace-free KEY=VALUE: ${JSON.stringify(kv)}`);
+      args.push('--material-secret', kv);
+    }
+    for (const e of b.secretMaterialEnv ?? []) args.push('--secret-material-env', e);
+    for (const k of b.secretMaterialKeys ?? []) args.push('--secret-material-key', k);
+    if (b.credentialExpiresAt) args.push('--credential-expires-at', String(b.credentialExpiresAt));
+    return runCli(args, { ...opts, timeoutMs: 60_000 });
+  }),
+  route('POST', '/api/providers/:name/refresh/rotate', (m, body, opts) => {
+    const b = (body ?? {}) as { credentialKey?: string };
+    if (!b.credentialKey) throw new Error('credential key is required');
+    return runCli(['provider', 'refresh', 'rotate', safeProviderName(m.name), '--credential-key', b.credentialKey], { ...opts, timeoutMs: 60_000 });
+  }),
+  route('POST', '/api/providers/:name/refresh/inline-secrets', (m, body, opts) => {
+    const b = (body ?? {}) as { credentialKey?: string };
+    if (!b.credentialKey) throw new Error('credential key is required');
+    return runCli(['provider', 'refresh', 'inline-secrets', safeProviderName(m.name), '--credential-key', b.credentialKey], { ...opts, timeoutMs: 60_000 });
+  }),
+  route('DELETE', '/api/providers/:name/refresh', (m, body, opts) => {
+    const key = String((body as { credentialKey?: string } | null)?.credentialKey ?? '');
+    if (!key) throw new Error('credential key is required');
+    return runCli(['provider', 'refresh', 'delete', safeProviderName(m.name), '--credential-key', key], { ...opts, timeoutMs: 60_000 });
+  }),
   route('GET', '/api/workspaces', (_m, _b, opts) =>
     runJson<Json>(['workspace', 'list', '-o', 'json'], opts),
   ),
