@@ -1341,10 +1341,12 @@ const routes: Route[] = [
       credentialExpiresAt?: string;
     };
     if (!b.credentialKey) throw new Error('credential key is required');
-    if (!/^oauth2_refresh_token|oauth2_client_credentials|google_service_account_jwt|aws_sts_assume_role|github_app_installation$/.test(String(b.strategy ?? ''))) {
+    // clap ValueEnum kebab-cases the strategy names
+    const strategy = String(b.strategy ?? '').replace(/_/g, '-');
+    if (!/^oauth2-refresh-token|oauth2-client-credentials|google-service-account-jwt|aws-sts-assume-role|github-app-installation$/.test(strategy)) {
       throw new Error(`invalid refresh strategy: ${JSON.stringify(b.strategy)}`);
     }
-    const args = ['provider', 'refresh', 'configure', safeProviderName(m.name), '--credential-key', b.credentialKey, '--strategy', String(b.strategy)];
+    const args = ['provider', 'refresh', 'configure', safeProviderName(m.name), '--credential-key', b.credentialKey, '--strategy', strategy];
     for (const kv of b.material ?? []) {
       if (!kv.includes('=') || /\s/.test(kv)) throw new Error(`expected whitespace-free KEY=VALUE: ${JSON.stringify(kv)}`);
       args.push('--material', kv);

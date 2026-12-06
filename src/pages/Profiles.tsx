@@ -1145,11 +1145,11 @@ function EditProviderDialog({
 }
 
 const REFRESH_STRATEGIES = [
-  'oauth2_refresh_token',
-  'oauth2_client_credentials',
-  'google_service_account_jwt',
-  'aws_sts_assume_role',
-  'github_app_installation',
+  'oauth2-refresh-token',
+  'oauth2-client-credentials',
+  'google-service-account-jwt',
+  'aws-sts-assume-role',
+  'github-app-installation',
 ] as const;
 
 /** Per-credential refresh status, rotation, and vault-backed material. */
