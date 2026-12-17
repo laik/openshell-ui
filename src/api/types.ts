@@ -242,6 +242,7 @@ export interface ServiceEndpoint {
   service: string;
   target_port: number;
   url: string;
+  public_url?: string;
   workspace: string;
   authorization_mode: string;
 }
@@ -459,6 +460,9 @@ export interface EntraTenant {
 }
 
 export interface AuthConfig {
+  managedGateway?: string;
+  defaultWorkspace?: string;
+  adminRole: string;
   mode: 'local' | 'oidc';
   issuers: Array<{ name: string; issuer: string }>;
   clientId: string;

@@ -6,7 +6,6 @@ import {
   Divider,
   Grid,
   IconButton,
-  Link,
   MenuItem,
   Stack,
   Switch,
@@ -16,7 +15,6 @@ import {
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
-import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import HubRoundedIcon from '@mui/icons-material/HubRounded';
 import PublicRoundedIcon from '@mui/icons-material/PublicRounded';
 import { useNavigate } from 'react-router-dom';
@@ -37,7 +35,8 @@ import {
   Panel,
   SectionLabel,
 } from '../components/ui';
-import type { PortForward, ServiceEndpoint } from '../api/types';
+import type { PortForward } from '../api/types';
+import { ServiceLink } from '../components/ServiceLink';
 
 export default function Network() {
   const { scope, toast } = useShell();
@@ -107,16 +106,6 @@ export default function Network() {
       toast('forward failed', { kind: 'err', detail: (err as Error).message });
     } finally {
       setBusy(false);
-    }
-  };
-
-  const removeService = async (s: ServiceEndpoint) => {
-    try {
-      await api.deleteService(s.sandbox, s.service, scope);
-      toast('service removed');
-      services.reload();
-    } catch (err) {
-      toast('delete failed', { kind: 'err', detail: (err as Error).message });
     }
   };
 
@@ -235,23 +224,8 @@ export default function Network() {
                       <Chip label={s.authorization_mode} size="small" variant="outlined" sx={{ fontFamily: MONO }} />
                       <Chip label={s.workspace} size="small" variant="outlined" sx={{ fontFamily: MONO }} />
                       <Box sx={{ flex: 1 }} />
-                      <HintTip
-                        title={`stop exposing ${s.service || '(unnamed)'} on ${s.sandbox}`}
-                        command={cliFor.sandbox.deleteService(s.sandbox, s.service, scope)}
-                      >
-                        <IconButton size="small" onClick={() => removeService(s)} sx={{ color: 'error.main' }}>
-                          <DeleteOutlineRoundedIcon fontSize="small" />
-                        </IconButton>
-                      </HintTip>
                     </Stack>
-                    <Link
-                      href={s.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      sx={{ fontFamily: MONO, fontSize: 12.5, mt: 0.75, display: 'inline-block' }}
-                    >
-                      {s.url}
-                    </Link>
+                    <ServiceLink svc={s} scope={scope} toast={toast} onRemoved={services.reload} />
                   </Box>
                 ))}
               </Stack>

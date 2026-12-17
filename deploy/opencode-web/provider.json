@@ -1,0 +1,5 @@
+{
+  "name": "opencode-llm",
+  "type": "strata-opencode",
+  "credentials": ["OPENAI_API_KEY=hcv:secret/data/default/opencode/llm#api_key"]
+}

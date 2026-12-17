@@ -74,6 +74,7 @@ export default function Gateways() {
     null,
   );
 
+  const managed = useAsync(api.authConfig, {}).data?.managedGateway;
   const state = useAsync(() => api.gateways.list(false), {});
   const gateways = useMemo(() => state.data ?? [], [state.data]);
 
@@ -121,7 +122,7 @@ export default function Gateways() {
     <Stack spacing={2.5}>
       <PageHeader
         title="Gateways"
-        description="Register, verify and switch between gateways. Tokens are written to the local CLI config, never kept in the browser."
+        description={managed ? "Your organization manages this connection. Sign in to refresh access." : "Register, verify and switch between gateways."}
         actions={
           <>
             <HintTip
@@ -150,7 +151,7 @@ export default function Gateways() {
                 refresh
               </Button>
             </HintTip>
-            <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => setAddOpen(true)}>
+            <Button variant="contained" disabled={!!managed} startIcon={<AddRoundedIcon />} onClick={() => setAddOpen(true)}>
               add gateway
             </Button>
           </>
@@ -210,7 +211,7 @@ export default function Gateways() {
             title="no gateways registered"
             hint="add an edge gateway with a bearer token, an OIDC gateway, a local mTLS gateway, or a remote SSH gateway."
             action={
-              <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => setAddOpen(true)}>
+              <Button variant="contained" disabled={!!managed} startIcon={<AddRoundedIcon />} onClick={() => setAddOpen(true)}>
                 add gateway
               </Button>
             }
@@ -223,7 +224,7 @@ export default function Gateways() {
           const h = health[g.name];
           const selected = g.name === scopedGateway;
           const auth = authLabel(g.auth);
-          const canToken = auth.kind === 'edge' || auth.kind === 'oidc';
+          const canToken = !managed && (auth.kind === 'edge' || auth.kind === 'oidc');
           return (
             <Grid key={g.name} size={{ xs: 12, lg: gateways.length === 1 ? 12 : 6 }}>
               <Panel
@@ -317,7 +318,7 @@ export default function Gateways() {
                           size="small"
                           variant={selected ? 'outlined' : 'contained'}
                           startIcon={<SwapHorizRoundedIcon />}
-                          disabled={selected}
+                          disabled={selected || !!managed}
                           onClick={async () => {
                             try {
                               await api.gateways.select(g.name);
@@ -357,6 +358,7 @@ export default function Gateways() {
                         <IconButton
                           size="small"
                           color="error"
+                          disabled={!!managed}
                           onClick={() => setConfirm({ kind: 'remove', gateway: g })}
                         >
                           <DeleteOutlineRoundedIcon fontSize="small" />
@@ -375,10 +377,10 @@ export default function Gateways() {
         <Stack direction="row" spacing={1.25} sx={{ alignItems: 'flex-start' }}>
           <ShieldRoundedIcon sx={{ color: 'text.secondary', fontSize: 18, mt: 0.2 }} />
           <Typography sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.6 }}>
-            A gateway password or token is sent only to this local bridge, stored as <Mono>edge_token</Mono> or{' '}
+            {managed ? "Your current OIDC session provides access. No manual token is needed." : <>A gateway password or token is sent only to this local bridge, stored as <Mono>edge_token</Mono> or{' '}
             <Mono>oidc_token.json</Mono> with <Mono>0600</Mono> permissions in the CLI config directory, then checked
             with <Mono>openshell status</Mono>. If verification fails the registration is rolled back automatically.
-            Browser login opens on the machine running the bridge.
+            Browser login opens on the machine running the bridge.</>}
           </Typography>
         </Stack>
       </Panel>
@@ -724,6 +726,7 @@ function AddGatewayDialog({
   const [busy, setBusy] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const issuers = useAsync(api.authConfig, {}).data?.issuers ?? [];
   const [grantUser, setGrantUser] = useState('');
   const [grantPass, setGrantPass] = useState('');
   const [grantClient, setGrantClient] = useState('lab-cli');
@@ -847,9 +850,13 @@ function AddGatewayDialog({
 
           {form.mode === 'oidc' ? (
             <>
+              <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap' }}>
+                {issuers.map(i => <Chip key={i.issuer} label={i.name} onClick={() => set('oidcIssuer', i.issuer)} />)}
+              </Stack>
               <TextField
                 fullWidth
                 label="OIDC issuer"
+                helperText="For Keycloak, use the realm URL ending in /realms/<realm>"
                 value={form.oidcIssuer}
                 onChange={(e) => set('oidcIssuer', e.target.value)}
                 placeholder="https://idp.example.com"
@@ -912,7 +919,7 @@ function AddGatewayDialog({
             />
           ) : null}
 
-          {form.mode === 'oidc' ? (
+          {form.mode === 'oidc' && issuers.some(i => i.issuer === form.oidcIssuer.trim()) ? (
             <Box sx={{ p: 1.25, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
               <Typography sx={{ fontSize: 10.5, letterSpacing: '0.08em', textTransform: 'uppercase', fontWeight: 660, color: 'text.secondary', mb: 0.75 }}>
                 or fetch a token with a password grant

@@ -2,7 +2,7 @@
  * Authentication for the console bridge — three credential paths, one session
  * model, fail-closed by default.
  *
- *  - OIDC password grant (iam-lab Keycloak realms, `lab-cli` public client),
+ *  - OIDC authorization code with PKCE,
  *    offered when `OPENSHELL_UI_AUTH=oidc`;
  *  - Microsoft Entra ID device-code flow (public client, MFA-friendly, no
  *    client secret), offered when tenant + client id are configured;
@@ -41,12 +41,23 @@ export const OIDC_ISSUERS: OidcIssuer[] = (process.env.OPENSHELL_UI_OIDC_ISSUERS
   .map((entry) => {
     const eq = entry.indexOf('=');
     const named = eq > 0 && !entry.slice(0, eq).includes('://');
-    const issuer = (named ? entry.slice(eq + 1) : entry).trim();
+    const issuer = (named ? entry.slice(eq + 1) : entry).trim().replace(/\/$/, '');
     const name = named ? entry.slice(0, eq).trim() : (issuer.split('/').filter(Boolean).pop() ?? issuer);
     return { name, issuer };
   });
 
 export const OIDC_CLIENT_ID = process.env.OPENSHELL_UI_OIDC_CLIENT_ID ?? 'lab-cli';
+
+const secretFile = process.env.OPENSHELL_UI_OIDC_CLIENT_SECRET_FILE;
+const clientSecret = secretFile ? fs.readFileSync(secretFile, 'utf8').trim() : '';
+if (secretFile && (!clientSecret || OIDC_ISSUERS.length !== 1)) {
+  throw new Error('A confidential client requires a nonempty secret and exactly one issuer');
+}
+const oidcScopes = ['openid', ...(process.env.OPENSHELL_UI_OIDC_SCOPES ?? 'profile email').split(/\s+/).filter(s => s && s !== 'openid')].join(' ');
+const audience = process.env.OPENSHELL_UI_OIDC_AUDIENCE?.trim();
+function clientAuth(issuer: string): Record<string, string> {
+  return clientSecret && issuer === OIDC_ISSUERS[0].issuer ? { client_secret: clientSecret } : {};
+}
 
 /** Microsoft Entra ID (device-code flow). Disabled unless tenant + client id are set. */
 const entraClientId = (process.env.OPENSHELL_UI_ENTRA_CLIENT_ID ?? '').trim();
@@ -234,11 +245,13 @@ async function discoveryDoc(issuer: string): Promise<DiscoveryDoc> {
   });
   if (!res.ok) throw new Error(`OIDC discovery failed for ${issuer} (${res.status})`);
   const doc = (await res.json()) as {
+    issuer?: string;
     token_endpoint?: string;
     device_authorization_endpoint?: string;
     authorization_endpoint?: string;
     jwks_uri?: string;
   };
+  if (OIDC_ISSUERS.some(i => i.issuer === issuer) && doc.issuer !== issuer) throw new Error('Discovery issuer mismatch');
   if (!doc.token_endpoint) throw new Error(`OIDC discovery for ${issuer} has no token_endpoint`);
   const value: DiscoveryDoc = {
     token_endpoint: doc.token_endpoint,
@@ -353,7 +366,8 @@ async function tokenRequest(issuer: string, params: Record<string, string>): Pro
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(params).toString(),
+    redirect: 'error',
+    body: new URLSearchParams({ ...params, ...(params.grant_type === 'refresh_token' ? clientAuth(issuer) : {}) }).toString(),
     signal: AbortSignal.timeout(15_000),
   });
   const doc = (await res.json()) as {
@@ -435,7 +449,7 @@ export async function oidcStart(
     throw new Error(`issuer ${issuer} does not advertise an authorization_endpoint`);
   }
   const clientId = clientIdFor(issuer);
-  const scope = (scopes ?? '').trim() || (issuer === entraIssuer() ? ENTRA.scopes : 'openid profile email');
+  const scope = (scopes ?? '').trim() || (issuer === entraIssuer() ? ENTRA.scopes : oidcScopes);
   const verifier = crypto.randomBytes(32).toString('base64url');
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
   const flow: OidcFlow = {
@@ -600,6 +614,14 @@ export async function selectEntraTenant(selectionId: string, tenantId: string): 
   return session;
 }
 
+async function verifyAccess(token: string, issuer: string, clientId: string) {
+  const configured = OIDC_ISSUERS.some(i => i.issuer === issuer);
+  const expected = configured ? audience : undefined;
+  const claims = await verifyJwt(token, issuer, clientId, undefined, !expected, expected);
+  if (configured && claims.azp && claims.azp !== clientId) throw new Error('Unexpected authorized party');
+  return claims;
+}
+
 /** Exchange the callback code, verify both tokens, mint the session. */
 export async function oidcCallback(code: string, state: string): Promise<Session> {
   const flow = oidcFlows.get(state);
@@ -610,6 +632,7 @@ export async function oidcCallback(code: string, state: string): Promise<Session
   const endpoint = await tokenEndpoint(flow.issuer);
   const res = await fetch(endpoint, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'authorization_code',
@@ -617,6 +640,7 @@ export async function oidcCallback(code: string, state: string): Promise<Session
       redirect_uri: flow.redirectUri,
       client_id: flow.clientId,
       code_verifier: flow.verifier,
+      ...clientAuth(flow.issuer),
     }).toString(),
     signal: AbortSignal.timeout(15_000),
   });
@@ -633,7 +657,8 @@ export async function oidcCallback(code: string, state: string): Promise<Session
     throw new Error(body.error_description || body.error || `code exchange failed (${res.status})`);
   }
   const idClaims = await verifyJwt(body.id_token, flow.issuer, flow.clientId, flow.nonce);
-  const accessClaims = await verifyJwt(body.access_token, flow.issuer, flow.clientId, undefined, true);
+  const accessClaims = await verifyAccess(body.access_token, flow.issuer, flow.clientId);
+  if (!idClaims.sub || (accessClaims.sub && idClaims.sub !== accessClaims.sub)) throw new Error('Token subject mismatch');
   const claims: SessionClaims = {
     ...accessClaims,
     ...idClaims,
@@ -657,7 +682,16 @@ export async function oidcCallback(code: string, state: string): Promise<Session
   return session;
 }
 
+const refreshing = new WeakMap<Session, Promise<void>>();
 export async function ensureFresh(session: Session): Promise<void> {
+  const pending = refreshing.get(session);
+  if (pending) return pending;
+  const task = refresh(session).finally(() => refreshing.delete(session));
+  refreshing.set(session, task);
+  return task;
+}
+
+async function refresh(session: Session): Promise<void> {
   if (session.bundle.expires_at - 30 > Math.floor(Date.now() / 1000)) return;
   if (!session.bundle.refresh_token) throw new Error('session expired — sign in again');
   const bundle = await tokenRequest(session.issuer, {
@@ -667,7 +701,9 @@ export async function ensureFresh(session: Session): Promise<void> {
   });
   // local operator sessions carry no IdP tokens; nothing to verify there
   if (bundle.access_token) {
-    session.claims = await verifyJwt(bundle.access_token, session.issuer, session.clientId, undefined, true);
+    const claims = await verifyAccess(bundle.access_token, session.issuer, session.clientId);
+    if (session.claims.sub && claims.sub !== session.claims.sub) throw new Error('Refresh subject mismatch');
+    session.claims = claims;
   }
   session.bundle = { ...bundle, refresh_token: bundle.refresh_token ?? session.bundle.refresh_token };
 }

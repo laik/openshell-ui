@@ -1,9 +1,9 @@
 import '@fontsource-variable/jetbrains-mono';
 
-import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter, Route, Routes } from 'react-router-dom';
-import { CssBaseline, ThemeProvider } from '@mui/material';
+import { LinearProgress, CssBaseline, ThemeProvider } from '@mui/material';
 
 import { buildTheme } from './theme';
 import { ShellProvider, useShell } from './Shell';
@@ -11,17 +11,17 @@ import { AppShell } from './components/AppShell';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { api } from './api/client';
 import type { AuthConfig, AuthUser } from './api/types';
-import Overview from './pages/Overview';
-import SandboxList from './pages/SandboxList';
-import SandboxDetail from './pages/SandboxDetail';
-import Network from './pages/Network';
-import Templates from './pages/Templates';
-import Access from './pages/Access';
-import Gateways from './pages/Gateways';
-import Approvals from './pages/Approvals';
-import Profiles from './pages/Profiles';
-import Secrets from './pages/Secrets';
-import Run from './pages/Run';
+const Overview = lazy(() => import('./pages/Overview'));
+const SandboxList = lazy(() => import('./pages/SandboxList'));
+const SandboxDetail = lazy(() => import('./pages/SandboxDetail'));
+const Network = lazy(() => import('./pages/Network'));
+const Templates = lazy(() => import('./pages/Templates'));
+const Access = lazy(() => import('./pages/Access'));
+const Gateways = lazy(() => import('./pages/Gateways'));
+const Approvals = lazy(() => import('./pages/Approvals'));
+const Profiles = lazy(() => import('./pages/Profiles'));
+const Secrets = lazy(() => import('./pages/Secrets'));
+const Run = lazy(() => import('./pages/Run'));
 
 interface AuthState {
   loading: boolean;
@@ -39,11 +39,20 @@ function AuthGate({
 }: {
   children: (user: AuthUser | null, logout: () => void, mode: 'local' | 'oidc') => React.ReactNode;
 }) {
+  const { setGateway, setWorkspace } = useShell();
   const [state, setState] = useState<AuthState>({ loading: true, config: null, user: null });
 
   const load = useCallback(async () => {
     try {
       const config = await api.authConfig();
+      if (config.managedGateway) setGateway(config.managedGateway);
+      if (config.defaultWorkspace) {
+        try {
+          if (!localStorage.getItem('os.workspace')) setWorkspace(config.defaultWorkspace);
+        } catch {
+          setWorkspace(config.defaultWorkspace);
+        }
+      }
       // local mode can require credentials too (token / mTLS); an mTLS client
       // certificate even yields a session without any sign-in interaction.
       let user: AuthUser | null = null;
@@ -60,6 +69,7 @@ function AuthGate({
         config: {
           mode: 'local',
           issuers: [],
+          adminRole: 'admin',
           clientId: '',
           entra: { enabled: false, tenant: '', clientId: '', issuer: '' },
           local: { token: false, mtls: false, anonymous: true },
@@ -70,7 +80,7 @@ function AuthGate({
         user: null,
       });
     }
-  }, []);
+  }, [setGateway, setWorkspace]);
 
   useEffect(() => {
     load();
@@ -115,21 +125,23 @@ function ThemedApp() {
         <AuthGate>
           {(user, logout, mode) => (
             <AppShell user={user} onLogout={logout} authMode={mode}>
-              <Routes>
-                <Route path="/" element={<Overview />} />
-                <Route path="/sandboxes" element={<SandboxList />} />
-                <Route path="/sandboxes/:name" element={<SandboxDetail />} />
-                <Route path="/run" element={<Run />} />
-                <Route path="/approvals" element={<Approvals />} />
-                <Route path="/network" element={<Network />} />
-                <Route path="/templates" element={<Templates />} />
-                <Route path="/profiles" element={<Profiles />} />
-                <Route path="/secrets" element={<Secrets />} />
-                <Route path="/gateways" element={<Gateways />} />
-                <Route path="/access" element={<Access />} />
-                <Route path="/welcome" element={<WelcomeScreen />} />
-                <Route path="*" element={<Overview />} />
-              </Routes>
+              <Suspense fallback={<LinearProgress aria-label="Loading page" />}>
+                <Routes>
+                  <Route path="/" element={<Overview />} />
+                  <Route path="/sandboxes" element={<SandboxList />} />
+                  <Route path="/sandboxes/:name" element={<SandboxDetail />} />
+                  <Route path="/run" element={<Run />} />
+                  <Route path="/approvals" element={<Approvals />} />
+                  <Route path="/network" element={<Network />} />
+                  <Route path="/templates" element={<Templates />} />
+                  <Route path="/profiles" element={<Profiles />} />
+                  <Route path="/secrets" element={<Secrets />} />
+                  <Route path="/gateways" element={<Gateways />} />
+                  <Route path="/access" element={<Access />} />
+                  <Route path="/welcome" element={<WelcomeScreen />} />
+                  <Route path="*" element={<Overview />} />
+                </Routes>
+              </Suspense>
             </AppShell>
           )}
         </AuthGate>

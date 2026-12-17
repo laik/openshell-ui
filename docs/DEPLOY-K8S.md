@@ -11,7 +11,7 @@ convenience only**. In production every caller presents a credential:
 | Caller | Path | What proves identity |
 | --- | --- | --- |
 | Human operator | Microsoft Entra ID device code | tenant sign-in + MFA / conditional access; app roles gate admin |
-| Human operator | OIDC password grant (`OPENSHELL_UI_AUTH=oidc`) | Keycloak realm credentials; realm roles gate admin |
+| Human operator | OIDC code + PKCE (`OPENSHELL_UI_AUTH=oidc`) | Keycloak realm credentials; realm roles gate admin |
 | Operator / bot / CI | local mTLS | client certificate chaining to `OPENSHELL_UI_TLS_CLIENT_CA`; CN = identity, admin role |
 | Operator / bot / CI | local token | `OPENSHELL_UI_LOCAL_TOKEN_FILE` (Secret); constant-time check, rate limited, admin role |
 
@@ -21,6 +21,48 @@ unless *all* of: mode `local`, loopback bind, no local credential, no
 **refuses to start**.
 
 ---
+
+## Keycloak
+
+For a gateway already configured with OIDC, use the renderer below instead of the
+shared mTLS deployment. It mounts only public CA certificates for upstream connections.
+The console uses an isolated CLI registry per HTTP request or terminal connection.
+The gateway receives the user's access token. The refresh token stays in bridge memory.
+Gateway registration changes are disabled in this mode.
+
+1. Create an OpenID Connect client with client authentication, Standard Flow and PKCE
+   S256. Disable direct access grants. Register exactly
+   `https://console.example.org/api/auth/oidc/callback` (include the NodePort if used).
+   Configure an audience mapper for access tokens matching the gateway audience.
+   Keep the ID token audience equal to the console client ID. Use RS256 JWTs.
+2. Include the gateway's actual user and admin roles in `realm_access.roles`.
+   Where names differ, use a role name mapper scoped to this client. Check workspace
+   membership and the gateway's runtime ServiceAccount and Secret permissions in each
+   target namespace. The console needs no Kubernetes API credentials.
+3. In the gateway namespace provision TLS Secret `openshell-console-tls`, opaque Secret
+   `openshell-console-oidc` with key `secret` (client secret), and ConfigMaps
+   `oidc-issuer-ca` and `console-gateway-ca` with key `ca.crt` for the respective CAs.
+   Restart the Deployment after rotating the client secret.
+4. From the project root after installing dependencies, render and apply the manifest.
+   Port 443 renders a ClusterIP for TLS passthrough. A NodePort in the public URL
+   renders a NodePort Service. Set `ISSUER_IP` only if Pod DNS needs a host alias.
+
+```sh
+PUBLIC_URL=https://console.example.org \
+ISSUER=https://sso.example.org/realms/team \
+CLIENT_ID=openshell-console AUDIENCE=openshell-cli ADMIN_ROLE=openshell-admin \
+GATEWAY_ENDPOINT=https://openshell.openshell.svc:8080 DEFAULT_WORKSPACE=team \
+IMAGE=registry.example.org/openshell-ui:release \
+node deploy/keycloak.mjs | kubectl -n openshell apply -f -
+```
+
+For custom deployments, `OPENSHELL_UI_OIDC_CLIENT_SECRET_FILE` enables
+`client_secret_post` for code exchange and refresh with a single trusted issuer.
+Omit it for public clients. Set `OPENSHELL_UI_OIDC_SCOPES` for additional scopes
+(default `profile email`, with `openid` always included). Set
+`OPENSHELL_UI_OIDC_AUDIENCE` to require a specific access token audience.
+`OPENSHELL_UI_GATEWAY_ISSUER` must match the configured issuer exactly. Without
+this option the bridge uses the existing local CLI identity described below.
 
 ## 0. Image
 

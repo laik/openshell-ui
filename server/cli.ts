@@ -5,6 +5,7 @@
  * console talks to the gateway through the CLI that is already authenticated on
  * this machine. Every read uses `-o json` where the CLI supports it.
  */
+import { cliEnvironment } from './identity.ts';
 import { execFile } from 'node:child_process';
 
 export const BIN = process.env.OPENSHELL_BIN ?? 'openshell';
@@ -41,8 +42,8 @@ export function cleanError(stderr: string): string {
     .replace(/─▶/g, ' → ')
     .replace(/\s*\n\s*/g, '  ')
     .replace(/\s+/g, ' ');
-  const message = /message:\s*"([^"]+)"/.exec(oneLine);
-  if (message) return message[1];
+  const message = /message:\s*"((?:[^"\\]|\\.)+)"/.exec(oneLine);
+  if (message) return message[1].replace(/\\"/g, '"');
   const boxed = /×\s*([\s\S]*)/.exec(oneLine);
   return (boxed ? boxed[1] : oneLine).trim();
 }
@@ -72,6 +73,7 @@ export function runCli(args: string[], opts: RunOptions = {}): Promise<string> {
         timeout: opts.timeoutMs ?? 45_000,
         env: {
           ...process.env,
+          ...cliEnvironment(),
           OPENSHELL_COLOR: 'never',
           CI: '1',
           TERM: 'dumb',

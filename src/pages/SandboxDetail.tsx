@@ -69,9 +69,10 @@ import {
   PhaseChip,
   SectionLabel,
 } from '../components/ui';
+import { ServiceLink } from '../components/ServiceLink';
 import { TerminalPanel } from '../components/Terminal';
 import { LogViewer } from '../components/LogViewer';
-import type { LogLine, Sandbox } from '../api/types';
+import type { LogLine, Sandbox, ServiceEndpoint } from '../api/types';
 
 const TABS = [
   { id: 'overview', label: 'overview' },
@@ -292,7 +293,7 @@ export default function SandboxDetail() {
             />
           ) : null}
           {tab === 'network' ? (
-            <NetworkTab name={sandbox.name} scope={sbScope} services={state.data?.services?.services ?? []} toast={toast} />
+            <NetworkTab onChanged={state.reload} name={sandbox.name} scope={sbScope} services={state.data?.services?.services ?? []} toast={toast} />
           ) : null}
           {tab === 'raw' ? (
             <Stack spacing={2}>
@@ -2071,6 +2072,7 @@ function PolicyDialog({
 // ----------------------------------------------------------------- network ---
 
 function NetworkTab({
+  onChanged,
   name,
   scope,
   services,
@@ -2078,7 +2080,8 @@ function NetworkTab({
 }: {
   name: string;
   scope: { gateway?: string; workspace?: string };
-  services: Array<{ service: string; target_port: number; url: string; authorization_mode: string }>;
+  onChanged: () => void;
+  services: ServiceEndpoint[];
   toast: (t: string, o?: { kind?: 'ok' | 'err' | 'info'; detail?: string }) => void;
 }) {
   const [port, setPort] = useState('8080');
@@ -2092,9 +2095,7 @@ function NetworkTab({
       const out = await api.exposeService({ sandbox: name, port, service: service.trim() || undefined }, scope);
       toast('service exposed', { detail: out?.trim() });
       setService('');
-      window.setTimeout(() => {
-        forwards.reload();
-      }, 300);
+      onChanged();
     } catch (err) {
       toast('expose failed', { kind: 'err', detail: (err as Error).message });
     } finally {
@@ -2134,7 +2135,7 @@ function NetworkTab({
             ) : (
               services.map((s) => (
                 <Box
-                  key={`${s.service}-${s.target_port}`}
+                  key={`${s.workspace ?? ''}/${s.service}-${s.target_port}`}
                   sx={{ p: 1.25, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}
                 >
                   <Stack spacing={0.5}>
@@ -2148,29 +2149,8 @@ function NetworkTab({
                         variant="outlined"
                       />
                       <Box sx={{ flex: 1 }} />
-                      <HintTip
-                        title="stop publishing this service"
-                        command={cliFor.sandbox.deleteService(name, s.service, scope)}
-                      >
-                        <Button
-                          size="small"
-                          color="error"
-                          onClick={async () => {
-                            try {
-                              await api.deleteService(name, s.service, scope);
-                              toast('service removed');
-                            } catch (err) {
-                              toast('delete failed', { kind: 'err', detail: (err as Error).message });
-                            }
-                          }}
-                        >
-                          remove
-                        </Button>
-                      </HintTip>
                     </Stack>
-                    <Link href={s.url} target="_blank" rel="noreferrer" sx={{ fontFamily: MONO, fontSize: 12 }}>
-                      {s.url}
-                    </Link>
+                    <ServiceLink svc={s} scope={scope} toast={toast} onRemoved={onChanged} />
                   </Stack>
                 </Box>
               ))

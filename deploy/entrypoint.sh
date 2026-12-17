@@ -25,6 +25,12 @@ if [ "${GATEWAY_INSECURE:-0}" = "1" ]; then
   export OPENSHELL_GATEWAY_INSECURE=1
 fi
 
+# The bridge prepares a private CLI registry for each authenticated request.
+if [ -n "${OPENSHELL_UI_GATEWAY_ISSUER:-}" ]; then
+  if [ "$#" -gt 0 ]; then exec "$@"; fi
+  exec node server/index.ts
+fi
+
 CONFIG_DIR="$XDG_CONFIG_HOME/openshell"
 mkdir -p "$CONFIG_DIR"
 

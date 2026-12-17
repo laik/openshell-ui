@@ -30,7 +30,7 @@ COPY server ./server
 RUN npm run build
 
 FROM alpine:3.21 AS cli
-ARG OPENSHELL_VERSION=0.1.8
+ARG OPENSHELL_VERSION=0.1.11
 RUN apk add --no-cache curl tar
 # uname -m works on both the legacy builder and BuildKit (and under qemu for
 # cross-platform builds); TARGETARCH is BuildKit-only.

@@ -1,0 +1,17 @@
+{
+  "name": "opencode-web",
+  "from": "openshell-local/opencode-demo:v1",
+  "providers": [
+    "opencode-llm"
+  ],
+  "env": {
+    "HOME": "/sandbox/home",
+    "OPENCODE_DISABLE_MODELS_FETCH": "true",
+    "OPENCODE_DISABLE_AUTOUPDATE": "true",
+    "OPENCODE_CONFIG_CONTENT": "{\"provider\":{\"strata\":{\"name\":\"Strata\",\"npm\":\"@ai-sdk/openai-compatible\",\"options\":{\"baseURL\":\"http://192.168.5.190:8080/v1\",\"apiKey\":\"{env:OPENAI_API_KEY}\"},\"models\":{\"qwen4-35b-a3b\":{\"name\":\"Qwen4 35B A3B\",\"limit\":{\"context\":32768,\"output\":4096}}}}},\"model\":\"strata/qwen4-35b-a3b\",\"small_model\":\"strata/qwen4-35b-a3b\",\"enabled_providers\":[\"strata\"],\"autoupdate\":false,\"share\":\"disabled\"}"
+  },
+  "command": "/usr/local/bin/opencode web --pure --hostname 127.0.0.1 --port 4096",
+  "restartPolicy": "on-failure",
+  "detach": true,
+  "policy": "version: 1\n\nfilesystem_policy:\n  include_workdir: true\n  read_only:\n  - /usr\n  - /lib\n  - /etc\n  - /app\n  - /var/log\n  - /proc/self\n  - /dev/urandom\n  read_write:\n  - /sandbox\n  - /tmp\n  - /dev/null\n  - /dev/pts\n\nlandlock:\n  compatibility: best_effort\n\nnetwork_policies:\n  strata:\n    name: Strata local inference API\n    endpoints:\n      - { host: 192.168.5.190, port: 8080, protocol: rest, enforcement: enforce, access: read-write }\n    binaries:\n      - path: /usr/local/bin/opencode\n      - path: /usr/bin/curl\n"
+}

@@ -6,6 +6,7 @@
  * lets a person paste that token up front, stores it with the same layout the
  * CLI uses, and verifies the pair before keeping the registration.
  */
+import { cliEnvironment } from './identity.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,6 +94,8 @@ export function safeGatewayName(value: string | undefined, what = 'gateway name'
 
 /** Where the CLI keeps user-scoped gateway registrations. */
 export function configDir(): string {
+  const root = cliEnvironment().XDG_CONFIG_HOME;
+  if (root) return path.join(root, 'openshell');
   const explicit = process.env.OPENSHELL_UI_CONFIG_DIR?.trim();
   if (explicit) return path.resolve(explicit);
   const xdg = process.env.XDG_CONFIG_HOME?.trim();

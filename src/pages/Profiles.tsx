@@ -882,8 +882,8 @@ function CreateProviderDialog({
             label="credentials"
             value={credentials}
             onChange={(e) => setCredentials(e.target.value)}
-            placeholder={'GITHUB_TOKEN=ghp_…\n# or just GITHUB_TOKEN to read it from the CLI environment'}
-            helperText="one per line: KEY=VALUE, or KEY to read from the environment on the bridge host"
+            placeholder="OPENAI_API_KEY=hcv:secret/data/default/opencode/llm#api_key"
+            helperText="One KEY=VALUE or environment key per line. Use hcv: for OCB provider credentials and vault:// for workspace secrets."
             slotProps={{ htmlInput: { spellCheck: false, style: { fontFamily: MONO, fontSize: 12 } } }}
           />
           {profileInfo ? (
@@ -1077,8 +1077,8 @@ function EditProviderDialog({
             label="new credentials"
             value={credentials}
             onChange={(e) => setCredentials(e.target.value)}
-            placeholder="GITHUB_TOKEN=ghp_…"
-            helperText="one KEY=VALUE (or KEY from the environment) per line; empty leaves credentials untouched"
+            placeholder="OPENAI_API_KEY=hcv:secret/data/default/opencode/llm#api_key"
+            helperText="Leave empty to keep current credentials. Use an hcv: reference for OCB. Workspace secrets use vault://."
             slotProps={{ htmlInput: { spellCheck: false, style: { fontFamily: MONO, fontSize: 12 } } }}
           />
           <TextField

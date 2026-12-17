@@ -18,6 +18,7 @@ export function LoginScreen({ config }: { config: AuthConfig }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const provider = config.issuers.find(i => i.issuer === issuer)?.name;
   const submit = async () => {
     setBusy(true);
     setError(null);
@@ -33,17 +34,17 @@ export function LoginScreen({ config }: { config: AuthConfig }) {
   return (
     <Stack spacing={2}>
       <Box>
-        <Typography sx={{ fontSize: 15, fontWeight: 700 }}>Organization OIDC</Typography>
+        <Typography sx={{ fontSize: 15, fontWeight: 700 }}>Organization sign-in</Typography>
         <Typography sx={{ fontSize: 11.5, color: 'text.secondary', fontFamily: MONO }}>
-          authorization code + PKCE · client {config.clientId}
+          OAuth 2.0 · OIDC · PKCE
         </Typography>
       </Box>
 
       {config.issuers.length === 1 ? (
-        <Box>
+        <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
           <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 0.5 }}>realm / issuer</Typography>
           <Typography sx={{ fontSize: 14, fontWeight: 700 }}>{config.issuers[0].name}</Typography>
-          <Typography noWrap title={issuer} sx={{ fontSize: 10.5, color: 'text.secondary', fontFamily: MONO }}>
+          <Typography title={issuer} sx={{ overflowWrap: 'anywhere', fontSize: 10.5, color: 'text.secondary', fontFamily: MONO }}>
             {issuer}
           </Typography>
         </Box>
@@ -78,12 +79,12 @@ export function LoginScreen({ config }: { config: AuthConfig }) {
         startIcon={busy ? <CircularProgress size={15} color="inherit" /> : <LoginRoundedIcon />}
         onClick={submit}
       >
-        {busy ? 'redirecting…' : 'continue to sign-in'}
+        {busy ? 'Redirecting…' : `Continue with ${provider}`}
       </Button>
       <Typography sx={{ fontSize: 11, color: 'text.secondary', lineHeight: 1.6 }}>
-        You will be redirected to your organization’s sign-in page — MFA, SSO and conditional access apply there.
-        Roles map to console permissions: <Mono>admin</Mono> manages gateways, policies and deletions;{' '}
-        <Mono>user</Mono> runs and operates sandboxes.
+        Sign in on your organization’s site. Your password stays there.
+        {config.managedGateway && <> Gateway <Mono>{config.managedGateway}</Mono> uses your identity automatically.</>}
+        {' '}Administrative actions require <Mono>{config.adminRole}</Mono>.
       </Typography>
     </Stack>
   );

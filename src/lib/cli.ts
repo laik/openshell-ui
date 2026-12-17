@@ -138,6 +138,10 @@ function execArgs(name: string, command: string, opts: { workdir?: string; timeo
 
 function createArgs(body: CreateSandboxBody): Token[] {
   const args: Token[] = ['sandbox', 'create', '-o', 'json'];
+  if (body.upload) {
+    for (const f of body.upload.files) args.push('--upload', f.name + ':' + body.upload.destination.replace(/\/?$/, '/'));
+    args.push('--no-git-ignore');
+  }
   if (body.name) args.push('--name', body.name);
   if (body.template) args.push('--template', body.template);
   if (body.from) args.push('--from', body.from);

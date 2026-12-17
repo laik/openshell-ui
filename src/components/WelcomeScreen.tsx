@@ -73,7 +73,7 @@ export function WelcomeScreen({ onLoggedIn }: { onLoggedIn?: (user: AuthUser) =>
           <Stack spacing={0.75} sx={{ mb: 2.5 }}>
             <Typography sx={{ fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em' }}>Secure sign-in</Typography>
             <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
-              Authenticate to this console with your organization’s identity provider or operator credentials.
+              {config?.managedGateway ? 'Your organization controls which workspaces and sandboxes you can access.' : 'Choose a configured sign-in method to access OpenShell.'}
             </Typography>
           </Stack>
 
@@ -142,12 +142,12 @@ export function WelcomeScreen({ onLoggedIn }: { onLoggedIn?: (user: AuthUser) =>
             <Typography sx={{ fontSize: 11, color: 'text.secondary', fontFamily: MONO }}>
               bridge mode: {config?.mode ?? '…'} · tls: {config?.tls ? 'on' : 'off'}
             </Typography>
-            {config && config.mode === 'oidc' && !available.includes('operator') ? (
+            {config?.localUrl && config.mode === 'oidc' && !available.includes('operator') ? (
               <Link href={config.localUrl} sx={{ fontSize: 11, fontFamily: MONO }}>
                 local console ↗
               </Link>
             ) : null}
-            {config && config.mode === 'local' ? (
+            {config?.oidcUrl && config.mode === 'local' ? (
               <Link href={config.oidcUrl} sx={{ fontSize: 11, fontFamily: MONO }}>
                 OIDC console ↗
               </Link>

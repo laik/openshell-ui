@@ -5,6 +5,10 @@
  * console request is translated into an `openshell` invocation. Reads use the
  * CLI's JSON output mode; the terminal page streams a real PTY over a WebSocket.
  */
+import { bindIdentity, cliEnvironment, gatewayIssuer, gatewayName } from './identity.ts';
+import { protectedApp, publicLinks, startWebService } from './webService.ts';
+import { staged, withUploads } from './uploads.ts';
+import { checkHcvValues, isVaultRef } from './refs.ts';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -33,6 +37,7 @@ import {
 } from './gateways.ts';
 import { parseChunkId, parseRuleHistory, parseRules } from './ruleparse.ts';
 import {
+  ADMIN_ROLE,
   AUTH_MODE,
   ENTRA,
   ENTRA_ENABLED,
@@ -75,6 +80,9 @@ const PORT = Number(process.env.OPENSHELL_UI_PORT ?? 8787);
 const HOST = process.env.OPENSHELL_UI_HOST ?? '127.0.0.1';
 /** Public origin for OIDC redirect URIs behind proxies/ingress. */
 const PUBLIC_URL = (process.env.OPENSHELL_UI_PUBLIC_URL ?? '').trim().replace(/\/$/, '');
+function flowCookie(state: string) {
+  return `os_login=${state}; Path=/api/auth/oidc/callback; Max-Age=600; HttpOnly; SameSite=Lax${TLS_ENABLED || PUBLIC_URL.startsWith('https:') ? '; Secure' : ''}`;
+}
 function publicBase(req: http.IncomingMessage): string {
   if (PUBLIC_URL) return PUBLIC_URL;
   // The browser's Origin survives dev proxies that rewrite Host; fall back to
@@ -127,6 +135,12 @@ function q(url: URL): Query {
 function safeName(value: string | undefined, what = 'name'): string {
   if (!value || !NAME_RE.test(value)) throw new Error(`invalid ${what}: ${JSON.stringify(value)}`);
   return value;
+}
+
+function servicePort(value: unknown): string {
+  const port = String(value);
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error('Expected port 1–65535');
+  return String(Number(port));
 }
 
 function safePort(value: unknown, what = 'port'): string {
@@ -221,7 +235,7 @@ async function sandboxDetail(name: string, opts: Query) {
     runJson<Json>(['sandbox', 'provider', 'list', name, '-o', 'json'], opts).catch(() => null),
     runJson<Json>(['service', 'list', name, '-o', 'json'], opts).catch(() => null),
   ]);
-  return { sandbox, policy, providers, services };
+  return { sandbox, policy, providers, services: publicLinks(services) };
 }
 
 async function readLogs(name: string, opts: Query) {
@@ -238,6 +252,7 @@ async function readLogs(name: string, opts: Query) {
 // ---------------------------------------------------------------------------
 
 interface CreateBody {
+  [staged]?: string[];
   name?: string;
   from?: string;
   template?: string;
@@ -259,10 +274,15 @@ interface CreateBody {
 
 function createArgs(body: CreateBody, policyFile?: string): string[] {
   const args = ['sandbox', 'create', '-o', 'json'];
+  for (const spec of body[staged] ?? []) args.push('--upload', spec);
+  if (body[staged]) args.push('--no-git-ignore');
   if (body.name) args.push('--name', safeName(body.name, 'sandbox name'));
   if (body.template) args.push('--template', safeName(body.template, 'template name'));
   if (body.from) {
     const from = String(body.from).trim();
+    if (gatewayIssuer && (/^[.~\/]/.test(from) || from.includes('..') || /\.tar(\.gz)?$/.test(from))) {
+      throw new Error('Managed gateways require a registry image reference');
+    }
     if (!/^[\w.\-/:@~]+$/.test(from)) throw new Error(`invalid image reference: ${from}`);
     args.push('--from', from);
   }
@@ -282,7 +302,10 @@ function createArgs(body: CreateBody, policyFile?: string): string[] {
   for (const p of body.providers ?? []) args.push('--provider', safeName(p, 'provider'));
   if (policyFile) args.push('--policy', policyFile);
   for (const f of body.forward ?? []) args.push('--forward', safePort(f, 'forward'));
-  for (const e of body.expose ?? []) args.push('--expose', safePort(e, 'expose'));
+  if (body.expose?.length) {
+    if (!Array.isArray(body.expose) || body.expose.length !== 1) throw new Error('Specify a single service port');
+    args.push('--expose', servicePort(body.expose[0]));
+  }
   if (body.restartPolicy && body.restartPolicy !== 'never') {
     args.push('--restart-policy', body.restartPolicy);
   }
@@ -311,6 +334,7 @@ interface TemplateDoc {
  * resources keep the plain --template path and its lineage.
  */
 async function createSandboxResolved(b: CreateBody, opts: Query): Promise<Json> {
+  if (protectedApp(b.name, opts.workspace) && b.expose?.length) throw new Error('Expose the protected OpenCode service after installing its guard');
   // A create-time policy arrives as YAML text; the CLI only takes a file path.
   if (b.policy?.trim()) return withTempFile(b.policy, 'yaml', (file) => createSandboxWithPolicy(b, opts, file));
   return createSandboxWithPolicy(b, opts);
@@ -755,8 +779,6 @@ function profileSourceArgs(body: ProfileFileBody, file?: string, action?: string
 // Workspace secrets: value / env / read-only Vault reference sources
 // ---------------------------------------------------------------------------
 
-const VAULT_REF_RE = /^vault:\/\/[A-Za-z0-9_-]+\/[A-Za-z0-9_./-]+(\?kv=[12])?#[A-Za-z0-9_.-]+$/;
-
 interface SecretBody {
   name?: string;
   source?: 'value' | 'env' | 'vault';
@@ -809,7 +831,7 @@ function secretSourceArgs(b: SecretBody): string[] {
   }
   if (b.source === 'vault') {
     const ref = String(b.vaultRef ?? '').trim();
-    if (!VAULT_REF_RE.test(ref)) {
+    if (!isVaultRef(ref)) {
       throw new Error('vault reference must be vault://<mount>/<path>[?kv=1|2]#<field>');
     }
     return ['--vault-ref', ref];
@@ -977,6 +999,9 @@ const routes: Route[] = [
   route('GET', '/api/auth/config', async () => ({
     mode: AUTH_MODE,
     issuers: OIDC_ISSUERS,
+    managedGateway: gatewayIssuer ? gatewayName : undefined,
+    adminRole: ADMIN_ROLE,
+    defaultWorkspace: process.env.OPENSHELL_UI_DEFAULT_WORKSPACE,
     clientId: OIDC_CLIENT_ID,
     entra: {
       enabled: ENTRA_ENABLED,
@@ -1026,6 +1051,7 @@ const routes: Route[] = [
     const b = (body ?? {}) as { issuer?: string; clientId?: string; username?: string; password?: string };
     const issuer = String(b.issuer ?? '').trim();
     if (!/^https?:\/\/[^\s]+$/.test(issuer)) throw new Error(`invalid issuer: ${issuer}`);
+    if (!OIDC_ISSUERS.some(i => i.issuer === issuer)) throw new Error('Issuer is not configured');
     const bundle = await passwordGrant(
       issuer,
       String(b.clientId ?? OIDC_CLIENT_ID),
@@ -1162,11 +1188,16 @@ const routes: Route[] = [
     runCli(['rule', 'clear', safeName(m.name)], { ...opts, timeoutMs: 2 * 60_000 }),
   ),
   route('GET', '/api/services', (_m, _b, opts) =>
-    runJson<Json>(['service', 'list', '-o', 'json', ...(opts.all ? ['--all-workspaces'] : [])], opts),
+    runJson<Json>(['service', 'list', '-o', 'json', ...(opts.all ? ['--all-workspaces'] : [])], opts).then(publicLinks),
   ),
   route('POST', '/api/services', (_m, body, opts) => {
     const b = (body ?? {}) as { sandbox?: string; port?: string; service?: string; authorizationMode?: string };
-    const args = ['service', 'expose', safeName(b.sandbox, 'sandbox'), safePort(b.port, 'port')];
+    const port = servicePort(b.port);
+    if (protectedApp(b.sandbox, opts.workspace)) {
+      if (port !== '4097' || b.service) throw new Error('Use port 4097 without a service name for the protected OpenCode endpoint');
+      b.authorizationMode = 'bearer-passthrough';
+    }
+    const args = ['service', 'expose', safeName(b.sandbox, 'sandbox'), port];
     if (b.service) args.push(safeName(b.service, 'service name'));
     if (b.authorizationMode) args.push('--authorization-mode', b.authorizationMode);
     return runCli(args, opts);
@@ -1276,6 +1307,8 @@ const routes: Route[] = [
       globalProfile?: boolean;
     };
     const args = ['provider', 'create', '--name', safeProviderName(b.name), '--type', safeProviderName(b.type)];
+    checkHcvValues(b.credentials ?? [], 'credential');
+    checkHcvValues(b.config ?? [], 'config');
     for (const c of b.credentials ?? []) args.push('--credential', String(c));
     for (const c of b.config ?? []) args.push('--config', String(c));
     for (const l of b.labels ?? []) args.push('--label', String(l));
@@ -1294,6 +1327,8 @@ const routes: Route[] = [
       fromOidcToken?: boolean;
     };
     const args = ['provider', 'update', safeProviderName(m.name)];
+    checkHcvValues(b.credentials ?? [], 'credential');
+    checkHcvValues(b.config ?? [], 'config');
     for (const c of b.credentials ?? []) args.push('--credential', String(c));
     for (const c of b.config ?? []) args.push('--config', String(c));
     if (b.fromExisting) args.push('--from-existing');
@@ -1546,6 +1581,10 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   if (TLS_ENABLED) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 
   if (url.pathname.startsWith('/api/')) {
+    if (PUBLIC_URL && method !== 'GET' && req.headers.origin && req.headers.origin !== PUBLIC_URL) {
+      send(res, 403, { error: 'Use the configured console origin' });
+      return;
+    }
     const session = requestSession(req);
     const publicPath =
       url.pathname === '/api/auth/config' ||
@@ -1566,6 +1605,12 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       }
       try {
         await ensureFresh(session);
+        if (gatewayIssuer && ((method !== 'GET' && url.pathname.startsWith('/api/gateways')) ||
+            (url.searchParams.get('gateway') && url.searchParams.get('gateway') !== gatewayName))) {
+          send(res, 403, { error: 'This console uses a fixed OIDC gateway' });
+          return;
+        }
+        bindIdentity(session, res);
       } catch (err) {
         oidcLogout(session.id);
         send(res, 401, { error: (err as Error).message });
@@ -1614,6 +1659,11 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       const params: Record<string, string> = {};
       r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
       try {
+        if (method === 'POST' && /^\/api\/sandboxes\/?$/.test(url.pathname) && req.headers['content-type']?.startsWith('multipart/form-data')) {
+          const result = await withUploads(req, (options) => createSandboxResolved(options, q(url)));
+          send(res, 200, result);
+          return;
+        }
         const body = method === 'GET' ? null : await readBody(req);
         // session-aware auth endpoints
         if (url.pathname === '/api/auth/me') {
@@ -1638,12 +1688,14 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
           return;
         }
         if (url.pathname === '/api/auth/oidc/start') {
-          const b = (body ?? {}) as { issuer?: string; scopes?: string };
+          const b = (body ?? {}) as { issuer?: string };
           const issuer = String(b.issuer ?? '').trim();
           const allowed =
-            OIDC_ISSUERS.some((i) => i.issuer === issuer) || (ENTRA_ENABLED && issuer === entraIssuer());
+            (AUTH_MODE === 'oidc' && OIDC_ISSUERS.some((i) => i.issuer === issuer)) || (ENTRA_ENABLED && issuer === entraIssuer());
           if (!allowed) throw new Error(`unknown issuer: ${issuer || '(empty)'}`);
-          send(res, 200, await oidcStart(issuer, `${publicBase(req)}/api/auth/oidc/callback`, b.scopes));
+          const flow = await oidcStart(issuer, `${publicBase(req)}/api/auth/oidc/callback`);
+          res.setHeader('set-cookie', flowCookie(flow.state));
+          send(res, 200, flow);
           return;
         }
         if (url.pathname === '/api/auth/oidc/callback') {
@@ -1663,6 +1715,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
           }
           try {
             const state = url.searchParams.get('state') ?? '';
+            if (!state || parseCookies(req.headers.cookie).os_login !== state) throw new Error('Sign-in session expired. Restart sign-in in this browser.');
+            if (PUBLIC_URL && flowOrigin !== PUBLIC_URL) throw new Error('Invalid console callback');
             if (peekOidcFlowPurpose(state) === 'discover') {
               const selectionId = await oidcCallbackDiscover(url.searchParams.get('code') ?? '', state);
               res.writeHead(302, { location: `${base}/#/welcome?entra_flow=${selectionId}` });
@@ -1681,16 +1735,9 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         }
         if (url.pathname === '/api/auth/entra/discover') {
           if (!ENTRA_ENABLED) throw new Error('Entra sign-in is not configured on this bridge');
-          send(
-            res,
-            200,
-            await oidcStart(
-              ENTRA_ORGANIZATIONS_ISSUER,
-              `${publicBase(req)}/api/auth/oidc/callback`,
-              ENTRA_DISCOVER_SCOPES,
-              'discover',
-            ),
-          );
+          const flow = await oidcStart(ENTRA_ORGANIZATIONS_ISSUER, `${publicBase(req)}/api/auth/oidc/callback`, ENTRA_DISCOVER_SCOPES, 'discover');
+          res.setHeader('set-cookie', flowCookie(flow.state));
+          send(res, 200, flow);
           return;
         }
         if (url.pathname === '/api/auth/entra/tenants') {
@@ -1767,6 +1814,10 @@ const server = TLS_ENABLED
 const wss = new WebSocketServer({ server, path: '/api/terminal' });
 
 wss.on('connection', async (ws: WebSocket, req) => {
+  if (PUBLIC_URL && req.headers.origin && req.headers.origin !== PUBLIC_URL) {
+    ws.close(1008, 'Unexpected origin');
+    return;
+  }
   if (!ANONYMOUS) {
     const session = requestSession(req);
     if (!session) {
@@ -1776,6 +1827,7 @@ wss.on('connection', async (ws: WebSocket, req) => {
     }
     try {
       await ensureFresh(session);
+      bindIdentity(session, ws);
     } catch (err) {
       ws.send(JSON.stringify({ type: 'error', message: (err as Error).message }));
       ws.close();
@@ -1794,7 +1846,7 @@ wss.on('connection', async (ws: WebSocket, req) => {
     ws.close();
     return;
   }
-  if ((gateway && !NAME_RE.test(gateway)) || (workspace && !NAME_RE.test(workspace))) {
+  if ((gatewayIssuer && gateway && gateway !== gatewayName) || (gateway && !NAME_RE.test(gateway)) || (workspace && !NAME_RE.test(workspace))) {
     ws.send(JSON.stringify({ type: 'error', message: 'invalid gateway or workspace scope' }));
     ws.close();
     return;
@@ -1835,6 +1887,7 @@ wss.on('connection', async (ws: WebSocket, req) => {
     child = spawn(BIN, argv, {
       env: {
         ...process.env,
+        ...cliEnvironment(),
         OPENSHELL_COLOR: 'always',
         TERM: 'xterm-256color',
         COLUMNS: String(cols),
@@ -1901,6 +1954,7 @@ if (PATHS.length === 0) {
   process.exit(1);
 }
 
+startWebService(HOST);
 server.listen(PORT, HOST, () => {
   console.log(`openshell-ui bridge → ${TLS_ENABLED ? 'https' : 'http'}://${HOST}:${PORT}`);
   console.log(`  cli: ${BIN}`);

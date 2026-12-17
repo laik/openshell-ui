@@ -62,7 +62,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     res = await fetch(path, {
       ...init,
-      headers: { accept: 'application/json', ...(init.body ? { 'content-type': 'application/json' } : {}) },
+      headers: { accept: 'application/json', ...(init.body && !(init.body instanceof FormData) ? { 'content-type': 'application/json' } : {}) },
     });
   } catch (err) {
     throw new ApiError(
@@ -105,6 +105,7 @@ export interface SecretBody {
 }
 
 export interface CreateSandboxBody {
+  upload?: { files: File[]; destination: string };
   name?: string;
   from?: string;
   template?: string;
@@ -126,8 +127,8 @@ export interface CreateSandboxBody {
 export const api = {
   authConfig: () => get<AuthConfig>('/api/auth/config'),
   authMe: () => get<{ user: AuthUser | null; mode: 'local' | 'oidc' }>('/api/auth/me'),
-  oidcStart: (issuer: string, scopes?: string) =>
-    post<{ url: string; state: string }>('/api/auth/oidc/start', { issuer, scopes }),
+  oidcStart: (issuer: string) =>
+    post<{ url: string; state: string }>('/api/auth/oidc/start', { issuer }),
   authLogout: () => post<{ ok: boolean }>('/api/auth/logout'),
   authRole: (role: string) => post<{ user: AuthUser }>('/api/auth/role', { role }),
   authLocal: (token: string) => post<{ user: AuthUser }>('/api/auth/local', { token }),
@@ -169,8 +170,15 @@ export const api = {
       services: { services: ServiceEndpoint[] } | null;
     }>(`/api/sandboxes/${encodeURIComponent(name)}${scopeParams(scope)}`),
 
-  createSandbox: (body: CreateSandboxBody, scope: Scope) =>
-    post<Sandbox>(`/api/sandboxes${scopeParams(scope)}`, body),
+  createSandbox: ({ upload, ...body }: CreateSandboxBody, scope: Scope) => {
+    const url = `/api/sandboxes${scopeParams(scope)}`;
+    if (!upload) return post<Sandbox>(url, body);
+    const data = new FormData();
+    data.set('options', JSON.stringify(body));
+    data.set('destination', upload.destination);
+    upload.files.forEach((file) => data.append('files', file));
+    return request<Sandbox>(url, { method: 'POST', body: data });
+  },
 
   deleteSandbox: (name: string, scope: Scope) =>
     del<string>(`/api/sandboxes/${encodeURIComponent(name)}${scopeParams(scope)}`),

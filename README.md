@@ -29,7 +29,7 @@ Fonts (Inter + JetBrains Mono) are bundled locally, so the console renders ident
 | **Secrets** | Workspace secrets for provider refresh: create from a pasted value, a bridge-host env var, or a **read-only Vault reference** (`vault://<mount>/<path>[?kv=1|2]#<field>`, resolved live at mint time so external rotation propagates); endpoint allowlist (fixed at creation), description/labels, update (incl. switching to a Vault ref), delete with in-use protection. Values are never displayed. Requires a gateway with the workspace-secrets RPC (`enable_workspace_secrets`) and a CLI with `--vault-ref` (set `OPENSHELL_BIN` to a branch build) |
 | **Gateways** | Multi-gateway: per-gateway health checks, scope switching, browser login/logout, token update, removal, add-by-token (edge/OIDC) with verification + automatic rollback, OIDC password-grant token fetch |
 | **Identity** | Current principal, scoped gateway session, roles, workspaces |
-| **Auth** | Two full modes: **local** (loopback, CLI mTLS identity, no sign-in) and **OIDC** (Keycloak realms via password grant, or **Microsoft Entra ID** via device-code flow; role-gated mutations, HttpOnly sessions, guarded API + terminal socket) |
+| **Auth** | Two full modes: **local** (loopback, CLI mTLS identity, no sign-in) and **OIDC** (Keycloak realms via authorization code + PKCE, or **Microsoft Entra ID** via device-code flow; role-gated mutations, HttpOnly sessions, guarded API + terminal socket) |
 | **Command hints** | Every action shows the exact `openshell` command behind it: hover any control (including a disabled one) for its command line, destructive actions print it inside the confirm dialog, and create/edit dialogs preview it live as you type — including the multi-command cases the bridge runs (endpoint + L7 policy merge, create-from-template with resource overrides, `run` on a stopped sandbox). Built from `src/lib/cli.ts`, a mirror of the argv in `server/index.ts`; actions with no CLI surface (storing a gateway token, switching the console role) show nothing rather than inventing one |
 
 Scope selectors in the header (gateway + workspace) apply to every page and persist in
@@ -115,6 +115,14 @@ path the container refuses to start. Mount gateway CLI credentials at
 `/home/console/.config/openshell` (or set `XDG_CONFIG_HOME`) and TLS material via
 Secrets — see **[docs/DEPLOY-K8S.md](docs/DEPLOY-K8S.md)**.
 
+## Create with files
+
+Select **Sandboxes → New sandbox → Add files** or drop up to 32 files (32 MiB total).
+Choose an absolute destination such as `/sandbox/src`. The bridge stages only the selected
+files and passes repeated `--upload` flags with `--no-git-ignore`. Leave the main process
+empty and run commands with **Exec** after upload. If an upload fails after provisioning,
+check the sandbox list and retry from Files before creating another sandbox.
+
 ## Why there is a bridge
 
 The OpenShell gateway speaks gRPC with mutual TLS, and the client certificate lives in the
@@ -130,12 +138,13 @@ CLI's config. A browser cannot present it, so the console ships a small local br
 - optionally authenticates operators via OIDC and enforces realm roles.
 
 Everything runs as **your** CLI identity in local mode. In OIDC mode the console operator is
-authenticated separately; the gateway side keeps using whatever credentials it needs.
+authenticated separately. Set `OPENSHELL_UI_GATEWAY_ISSUER` to use the signed-in user's access
+token for a fixed gateway. See [Keycloak deployment](docs/DEPLOY-K8S.md#keycloak).
 
 ```
 browser ──HTTP/WS──▶ bridge (127.0.0.1:8787) ──spawn──▶ openshell CLI ──mTLS──▶ gateway
                         │
-                        └──OIDC password grant──▶ Keycloak (iam-lab realms, optional)
+                        └──OIDC code + PKCE──▶ Keycloak (iam-lab realms, optional)
 ```
 
 ## Authentication: three credential paths, one session model
@@ -259,9 +268,9 @@ Azure CLI/portal pattern. The app registration must be multi-tenant for this pat
 `OPENSHELL_UI_ENTRA_ALLOWED_TENANTS` (default: the configured tenant). *Use a device code
 instead* is available for input-constrained sessions.
 
-### 2. OIDC — Keycloak or any compliant IdP
+### 2. OIDC with Keycloak or another RS256 JWT issuer
 
-**IdP side:** create a **public client** (no secret) with the authorization-code flow and
+Create a public client or a [confidential client](docs/DEPLOY-K8S.md#keycloak) with the authorization-code flow and
 PKCE (S256) enabled, and register `<origin>/api/auth/oidc/callback` as a valid redirect URI
 for every console origin. Map realm roles to `admin` / `user` (or rename the admin role with
 `OPENSHELL_UI_ADMIN_ROLE`). There are **no built-in issuer defaults** — an unset allowlist
@@ -394,7 +403,13 @@ deployment.
 | `OPENSHELL_UI_CONFIG_DIR` | `$XDG_CONFIG_HOME/openshell` or `~/.config/openshell` | where the bridge writes edge/OIDC gateway tokens |
 | `OPENSHELL_UI_AUTH` | `local` | `local` = loopback, CLI identity; `oidc` = console sign-in required |
 | `OPENSHELL_UI_OIDC_ISSUERS` | *(unset → no OIDC path)* | deploy-time issuer allowlist: comma-separated `url` or `Display Name=url`; one entry → no dropdown on the sign-in screen; `demo:oidc` supplies the iam-lab realms |
-| `OPENSHELL_UI_OIDC_CLIENT_ID` | `lab-cli` | OIDC client used for the password grant |
+| `OPENSHELL_UI_OIDC_CLIENT_ID` | `lab-cli` | OIDC client for sign-in |
+| `OPENSHELL_UI_OIDC_CLIENT_SECRET_FILE` | unset | Client secret file for a single confidential issuer |
+| `OPENSHELL_UI_OIDC_SCOPES` | `profile email` | Scopes in addition to openid |
+| `OPENSHELL_UI_OIDC_AUDIENCE` | client ID when aud is present | Expected access token audience |
+| `OPENSHELL_UI_GATEWAY_ISSUER` | unset | Forward the signed-in identity only to the fixed HTTPS GATEWAY_ENDPOINT |
+| `OPENSHELL_UI_GATEWAY_CA` | unset | Gateway CA certificate file for managed OIDC |
+| `OPENSHELL_UI_DEFAULT_WORKSPACE` | default | Initial workspace for new browsers |
 | `OPENSHELL_UI_ENTRA_TENANT` | *(unset)* | Entra tenant id or domain; together with the client id enables Entra sign-in |
 | `OPENSHELL_UI_ENTRA_CLIENT_ID` | *(unset)* | Entra app registration (public client, device-code flow allowed) |
 | `OPENSHELL_UI_ENTRA_SCOPES` | `openid profile email offline_access <clientId>/.default` | scopes requested in the device-code flow; the `<clientId>/.default` part makes the token audience this app so Entra emits its `roles` claim |
@@ -649,7 +664,9 @@ npm run demo:entra                     # 开发；生产：npm run build && OPEN
 `<控制台 origin>/api/auth/oidc/callback` 加进公共客户端 redirect URIs（每个 serving origin
 都要加）；建 `admin`/`user` 应用角色并给账号分配。
 
-**OIDC / Keycloak**：IdP 侧建公共客户端（授权码 + PKCE），注册同上回调 URI；控制台侧：
+**OIDC / Keycloak** 支持公共客户端和机密客户端。使用授权码和 PKCE，注册同上回调 URI。
+如果网关也使用 OIDC，请参考 [Kubernetes 配置](docs/DEPLOY-K8S.md#keycloak)，按用户身份访问网关。
+以下为公共客户端示例。
 
 ```bash
 export OPENSHELL_UI_AUTH=oidc
