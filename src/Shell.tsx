@@ -1,9 +1,11 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { startTransition, createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Snackbar, Stack, Typography } from '@mui/material';
 import CheckCircleOutlineRoundedIcon from '@mui/icons-material/CheckCircleOutlineRounded';
 import ErrorOutlineRoundedIcon from '@mui/icons-material/ErrorOutlineRounded';
 import { usePersistentState, useScopeStore } from './hooks';
 import { MONO } from './theme';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { scopeChange, type Selection } from './lib/scopeNavigation';
 import type { Scope } from './api/client';
 
 export interface Toast {
@@ -30,6 +32,29 @@ export function useShell(): ShellValue {
   const ctx = useContext(ShellContext);
   if (!ctx) throw new Error('ShellProvider missing');
   return ctx;
+}
+
+// Only explicit selections navigate. Applying OIDC defaults during startup
+// must preserve direct links into the initial workspace.
+export function useScopeNavigation() {
+  const shell = useShell();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  function select(field: keyof Selection, value: string) {
+    const next = scopeChange(shell, field, value, pathname);
+    if (!next) return;
+    // Match HashRouter's transition so the old detail never loads in the new scope.
+    startTransition(() => {
+      navigate(next.path, { replace: true });
+      if (next.gateway !== shell.gateway) shell.setGateway(next.gateway);
+      if (next.workspace !== shell.workspace) shell.setWorkspace(next.workspace);
+    });
+  }
+  return {
+    ...shell,
+    setGateway: (value: string) => select('gateway', value),
+    setWorkspace: (value: string) => select('workspace', value),
+  };
 }
 
 export function ShellProvider({ children }: { children: ReactNode }) {

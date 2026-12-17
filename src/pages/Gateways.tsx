@@ -36,7 +36,7 @@ import WindowRoundedIcon from '@mui/icons-material/WindowRounded';
 
 import { api } from '../api/client';
 import { useAsync } from '../hooks';
-import { useShell } from '../Shell';
+import { useScopeNavigation, useShell } from '../Shell';
 import { cliFor } from '../lib/cli';
 import { MONO } from '../theme';
 import type { GatewayHealth, GatewayRecord } from '../api/types';
@@ -64,7 +64,7 @@ const MODES: Array<{ value: Mode; label: string; blurb: string }> = [
 ];
 
 export default function Gateways() {
-  const { toast, gateway: scopedGateway, setGateway } = useShell();
+  const { toast, gateway: scopedGateway, setGateway } = useScopeNavigation();
   const [health, setHealth] = useState<Record<string, GatewayHealth>>({});
   const [checking, setChecking] = useState<Record<string, boolean>>({});
   const [probingAll, setProbingAll] = useState(false);

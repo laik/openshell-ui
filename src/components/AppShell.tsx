@@ -40,7 +40,7 @@ import PersonRoundedIcon from '@mui/icons-material/PersonRounded';
 import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
 import { useNavigate, useLocation } from 'react-router-dom';
 
-import { useShell } from '../Shell';
+import { useScopeNavigation } from '../Shell';
 import { useAsync } from '../hooks';
 import { api } from '../api/client';
 import { MONO } from '../theme';
@@ -234,7 +234,7 @@ export function AppShell({
   const theme = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
-  const { gateway, setGateway, workspace, setWorkspace, dark, toggleDark } = useShell();
+  const { gateway, setGateway, workspace, setWorkspace, dark, toggleDark } = useScopeNavigation();
   const wide = useMediaQuery(theme.breakpoints.up('lg'));
   const compact = useMediaQuery(theme.breakpoints.down('md'));
   const [mobileNav, setMobileNav] = useState(false);

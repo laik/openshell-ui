@@ -116,7 +116,7 @@ function AuthGate({
 }
 
 function ThemedApp() {
-  const { dark } = useShell();
+  const { dark, gateway, workspace } = useShell();
   const theme = useMemo(() => buildTheme(dark ? 'dark' : 'light'), [dark]);
   return (
     <ThemeProvider theme={theme}>
@@ -124,7 +124,7 @@ function ThemedApp() {
       <HashRouter>
         <AuthGate>
           {(user, logout, mode) => (
-            <AppShell user={user} onLogout={logout} authMode={mode}>
+            <AppShell key={JSON.stringify([gateway, workspace])} user={user} onLogout={logout} authMode={mode}>
               <Suspense fallback={<LinearProgress aria-label="Loading page" />}>
                 <Routes>
                   <Route path="/" element={<Overview />} />

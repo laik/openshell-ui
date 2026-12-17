@@ -22,12 +22,15 @@
 
 FROM node:22-alpine AS build
 WORKDIR /app
+# Compile node-pty for musl without shipping the build toolchain.
+RUN apk add --no-cache python3 make g++
 COPY package.json package-lock.json ./
+COPY server/install-pty.cjs ./server/
 RUN npm ci
 COPY tsconfig.json vite.config.ts index.html ./
 COPY src ./src
 COPY server ./server
-RUN npm run build
+RUN npm run build && npm prune --omit=dev
 
 FROM alpine:3.21 AS cli
 ARG OPENSHELL_VERSION=0.1.11
@@ -66,7 +69,7 @@ ENV NODE_ENV=production \
     OPENSHELL_BIN=/usr/local/bin/openshell
 RUN mkdir -p /config && chown console:console /config
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY --from=cli /cli/openshell /usr/local/bin/openshell

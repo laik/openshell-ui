@@ -16,8 +16,7 @@ import type { TLSSocket } from 'node:tls';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { StringDecoder } from 'node:string_decoder';
+import pty from 'node-pty';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { BIN, CliError, cleanError, runCli, runJson, stripAnsi, tokenize } from './cli.ts';
 import { parseLogs } from './logparse.ts';
@@ -1811,6 +1810,10 @@ const server = TLS_ENABLED
 // Terminal bridge: a real PTY over WebSocket
 // ---------------------------------------------------------------------------
 
+function dimension(value: unknown, max: number): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= max) return value;
+}
+
 const wss = new WebSocketServer({ server, path: '/api/terminal' });
 
 wss.on('connection', async (ws: WebSocket, req) => {
@@ -1818,6 +1821,9 @@ wss.on('connection', async (ws: WebSocket, req) => {
     ws.close(1008, 'Unexpected origin');
     return;
   }
+  ws.on('error', () => ws.terminate());
+  // Keep the initial fit and keystrokes while OIDC and shell discovery are pending.
+  ws.pause();
   if (!ANONYMOUS) {
     const session = requestSession(req);
     if (!session) {
@@ -1827,6 +1833,7 @@ wss.on('connection', async (ws: WebSocket, req) => {
     }
     try {
       await ensureFresh(session);
+      if (ws.readyState !== ws.OPEN) return;
       bindIdentity(session, ws);
     } catch (err) {
       ws.send(JSON.stringify({ type: 'error', message: (err as Error).message }));
@@ -1836,8 +1843,8 @@ wss.on('connection', async (ws: WebSocket, req) => {
   }
   const url = new URL(req.url ?? '/', 'http://localhost');
   const name = url.searchParams.get('name') ?? '';
-  const cols = Math.min(Math.max(Number(url.searchParams.get('cols')) || 100, 20), 400);
-  const rows = Math.min(Math.max(Number(url.searchParams.get('rows')) || 30, 8), 200);
+  const cols = dimension(Number(url.searchParams.get('cols')), 1000) ?? 100;
+  const rows = dimension(Number(url.searchParams.get('rows')), 500) ?? 30;
   const mode = url.searchParams.get('mode') === 'shell' ? 'shell' : 'workload';
   const gateway = url.searchParams.get('gateway') ?? '';
   const workspace = url.searchParams.get('workspace') ?? '';
@@ -1882,34 +1889,25 @@ wss.on('connection', async (ws: WebSocket, req) => {
   if (gateway) argv.unshift('--gateway', gateway);
   if (workspace) argv.unshift('--workspace', workspace);
 
-  let child: ChildProcessWithoutNullStreams;
+  if (ws.readyState !== ws.OPEN) return;
+  // OpenShell checks isatty(stdin) and reads TIOCGWINSZ. Pipes plus COLUMNS
+  // and LINES cause an 80x24 fallback and disable its resize event stream.
+  let child: pty.IPty;
   try {
-    child = spawn(BIN, argv, {
-      env: {
-        ...process.env,
-        ...cliEnvironment(),
-        OPENSHELL_COLOR: 'always',
-        TERM: 'xterm-256color',
-        COLUMNS: String(cols),
-        LINES: String(rows),
-      },
+    child = pty.spawn(BIN, argv, {
+      name: 'xterm-256color', cols, rows,
+      env: { ...process.env, ...cliEnvironment(), OPENSHELL_COLOR: 'always', TERM: 'xterm-256color' },
     });
   } catch (err) {
-    ws.send(JSON.stringify({ type: 'error', message: String((err as Error).message) }));
+    write({ type: 'error', message: (err as Error).message });
     ws.close();
     return;
   }
 
-  // Chunks can split multi-byte UTF-8 (CJK, emoji, prompt glyphs); a raw
-  // toString('utf8') per chunk would emit U+FFFD for the severed halves.
-  const outDecoder = new StringDecoder('utf8');
-  const errDecoder = new StringDecoder('utf8');
-  child.stdout.on('data', (d: Buffer) => write({ type: 'data', data: outDecoder.write(d) }));
-  child.stderr.on('data', (d: Buffer) => write({ type: 'data', data: errDecoder.write(d) }));
-  child.on('error', (err) => write({ type: 'error', message: String(err.message) }));
-  child.on('close', (code, signal) => {
-    const tail = outDecoder.end() + errDecoder.end();
-    if (tail) write({ type: 'data', data: tail });
+  let exited = false;
+  child.onData(data => write({ type: 'data', data }));
+  child.onExit(({ exitCode: code, signal }) => {
+    exited = true;
     write({
       type: 'exit',
       code,
@@ -1923,21 +1921,33 @@ wss.on('connection', async (ws: WebSocket, req) => {
   });
 
   ws.on('message', (raw) => {
-    let msg: { type?: string; data?: string };
+    if (exited) return;
+    let msg;
     try {
-      msg = JSON.parse(String(raw)) as typeof msg;
+      msg = JSON.parse(String(raw));
     } catch {
       return;
     }
-    if (msg.type === 'input' && msg.data) child.stdin.write(msg.data);
-    if (msg.type === 'signal' && msg.data === 'interrupt') child.kill('SIGINT');
-    // Nudge the remote PTY to redraw at the new size (TUIs repaint on SIGWINCH).
-    if (msg.type === 'resize') child.kill('SIGWINCH');
+    try {
+      if (msg?.type === 'input' && typeof msg.data === 'string') child.write(msg.data);
+      if (msg?.type === 'signal' && msg.data === 'interrupt') child.write('\x03');
+      if (msg?.type === 'resize') {
+        const width = dimension(msg.cols, 1000);
+        const height = dimension(msg.rows, 500);
+        if (width && height && (width !== child.cols || height !== child.rows)) {
+          // TIOCSWINSZ also sends SIGWINCH to the foreground process group.
+          child.resize(width, height);
+        }
+      }
+    } catch (err) {
+      write({ type: 'error', message: (err as Error).message });
+      ws.close();
+    }
   });
   ws.on('close', () => {
-    child.stdin.end();
-    child.kill('SIGTERM');
+    if (!exited) child.kill();
   });
+  ws.resume();
 });
 
 // Fail closed: with no credential path and no anonymous allowance (non-loopback

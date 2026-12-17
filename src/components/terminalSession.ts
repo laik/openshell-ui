@@ -96,6 +96,10 @@ export class TerminalSession {
     this.fitAddon = fit;
     this.fit();
     this.connect();
+    // The initial fit can use fallback metrics while the web font loads.
+    void document.fonts.ready.then(() => {
+      if (this.term === term) this.fit();
+    });
   }
 
   private url(): string {
@@ -162,7 +166,7 @@ export class TerminalSession {
   }
 
   fit(): void {
-    if (!this.fitAddon || this.element.offsetWidth === 0) return;
+    if (!this.fitAddon || !this.element.offsetWidth || !this.element.offsetHeight) return;
     try {
       this.fitAddon.fit();
     } catch {
